@@ -1,1 +1,1 @@
-# ramadan-design
+#aiogram>=3.4,<4
