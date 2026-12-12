@@ -3,62 +3,226 @@ import logging
 import os
 import random
 
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
-from aiogram.types import BufferedInputFile, Message
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from aiohttp import web
 
 import renderer
+from texts import AUDIENCES
 
 # Token kodda yozilmaydi, serverning maxfiy sozlamasidan olinadi
 TOKEN = os.getenv("BOT_TOKEN")
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN topilmadi. Uni sozlamalarga kiriting.")
 
-MAIN_TEXT = "sizni kirib kelgan Ramazon oyi bilan tabriklayman!"
-WISH_TEXT = "Ushbu muborak oy sizga xotirjamlik, sog'lik va baraka olib kelsin!"
-
 dp = Dispatcher()
 
 
-@dp.message(CommandStart())
-async def start_handler(message: Message):
-    await message.answer(
-        "Assalomu alaykum! 🌙\n"
-        "RAMADAN DESIGN botiga xush kelibsiz.\n\n"
-        "Tabrik tayyorlash uchun tabrik kimga atalganini yozing.\n"
-        "Masalan: Xurshidbek"
+class Form(StatesGroup):
+    waiting_name = State()
+
+
+# ---------- Tugmalar ----------
+
+def menu_kb():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🌙 Tabrik yaratish", callback_data="create")]]
     )
 
 
-@dp.message()
-async def name_handler(message: Message):
-    name = (message.text or "").strip()
-    if not name or name.startswith("/"):
-        await message.answer("Iltimos, ismni matn ko'rinishida yozing. Masalan: Xurshidbek")
-        return
-    if len(name) > 40:
-        await message.answer("Ism juda uzun. Iltimos, 40 belgigacha yozing.")
-        return
+def audience_kb():
+    rows = [
+        [InlineKeyboardButton(text=a["button"], callback_data="aud:" + key)]
+        for key, a in AUDIENCES.items()
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
-    wait = await message.answer("Tabrik tayyorlanmoqda... ✨")
+
+def wishes_kb(count):
+    row = [InlineKeyboardButton(text=str(i + 1), callback_data="wish:" + str(i)) for i in range(count)]
+    return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+def result_kb():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🔄 Boshqa dizayn", callback_data="again"),
+                InlineKeyboardButton(text="✍️ Boshqa matn", callback_data="rewish"),
+            ],
+            [InlineKeyboardButton(text="📥 Asl sifatda yuklash", callback_data="download")],
+            [InlineKeyboardButton(text="✨ Yangi tabrik", callback_data="create")],
+        ]
+    )
+
+
+# ---------- Yordamchi funksiyalar ----------
+
+WELCOME = (
+    "Assalomu alaykum! 🌙\n"
+    "RAMADAN DESIGN botiga xush kelibsiz.\n\n"
+    "Bu yerda yaqinlaringiz uchun chiroyli, ismli Ramazon tabriklarini "
+    "bir necha soniyada tayyorlaysiz."
+)
+
+LOST = "Ma'lumot topilmadi. Iltimos, tabrikni boshidan yarating."
+
+
+async def build_card(data, template_id):
+    aud = AUDIENCES[data["aud"]]
+    wish = aud["wishes"][data["wish"]]
+    return await asyncio.to_thread(
+        renderer.render_card, template_id, data["name"], aud["main"], wish
+    )
+
+
+async def send_card(target, state, data, template_id):
+    """Tayyor rasmni yuboradi va oxirgi shablonni eslab qoladi."""
+    wait = await target.answer("Tabrik tayyorlanmoqda... ✨")
     try:
-        data = await asyncio.to_thread(
-            renderer.render_card, random.choice(list(renderer.TEMPLATES)), name, MAIN_TEXT, WISH_TEXT
-        )
-        await message.answer_photo(
-            BufferedInputFile(data, filename="ramazon_tabrik.jpg"),
+        img = await build_card(data, template_id)
+        await target.answer_photo(
+            BufferedInputFile(img, filename="ramazon_tabrik.jpg"),
             caption="Ramazon muborak! 🌙",
+            reply_markup=result_kb(),
         )
+        await state.update_data(tpl=template_id)
     except Exception:
         logging.exception("Rasm yasashda xato")
-        await message.answer("Kechirasiz, rasm yasashda xatolik bo'ldi. Qayta urinib ko'ring.")
+        await target.answer("Kechirasiz, rasm yasashda xatolik bo'ldi. Qayta urinib ko'ring.")
     finally:
         try:
             await wait.delete()
         except Exception:
             pass
 
+
+async def show_wishes(target, data):
+    aud = AUDIENCES[data["aud"]]
+    lines = ["Tabrik matnini tanlang:\n"]
+    for i, w in enumerate(aud["wishes"]):
+        lines.append(str(i + 1) + ") " + w + "\n")
+    await target.answer("\n".join(lines), reply_markup=wishes_kb(len(aud["wishes"])))
+
+
+def has_data(data, *keys):
+    return all(k in data for k in keys)
+
+
+# ---------- Buyruqlar va tugmalar ----------
+
+@dp.message(CommandStart())
+async def start_handler(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer(WELCOME, reply_markup=menu_kb())
+
+
+@dp.callback_query(F.data == "create")
+async def create_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.clear()
+    await callback.message.answer("Tabrik kimga atalgan?", reply_markup=audience_kb())
+
+
+@dp.callback_query(F.data.startswith("aud:"))
+async def audience_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    key = callback.data.split(":", 1)[1]
+    if key not in AUDIENCES:
+        return
+    await state.clear()
+    await state.update_data(aud=key)
+    await state.set_state(Form.waiting_name)
+    await callback.message.answer(AUDIENCES[key]["prompt"])
+
+
+@dp.message(Form.waiting_name)
+async def name_handler(message: Message, state: FSMContext):
+    name = (message.text or "").strip()
+    if not name or name.startswith("/"):
+        await message.answer("Iltimos, ismni matn ko'rinishida yozing.")
+        return
+    if len(name) > 40:
+        await message.answer("Ism juda uzun. Iltimos, 40 belgigacha yozing.")
+        return
+    await state.update_data(name=name)
+    await state.set_state(None)
+    data = await state.get_data()
+    await show_wishes(message, data)
+
+
+@dp.callback_query(F.data.startswith("wish:"))
+async def wish_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    data = await state.get_data()
+    if not has_data(data, "aud", "name"):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    try:
+        idx = int(callback.data.split(":", 1)[1])
+        AUDIENCES[data["aud"]]["wishes"][idx]
+    except (ValueError, IndexError):
+        return
+    await state.update_data(wish=idx)
+    data = await state.get_data()
+    template_id = random.choice(list(renderer.TEMPLATES))
+    await send_card(callback.message, state, data, template_id)
+
+
+@dp.callback_query(F.data == "again")
+async def again_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    data = await state.get_data()
+    if not has_data(data, "aud", "name", "wish"):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    options = [t for t in renderer.TEMPLATES if t != data.get("tpl")]
+    await send_card(callback.message, state, data, random.choice(options))
+
+
+@dp.callback_query(F.data == "rewish")
+async def rewish_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    data = await state.get_data()
+    if not has_data(data, "aud", "name"):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await show_wishes(callback.message, data)
+
+
+@dp.callback_query(F.data == "download")
+async def download_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer("Fayl tayyorlanmoqda...")
+    data = await state.get_data()
+    if not has_data(data, "aud", "name", "wish", "tpl"):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    try:
+        img = await build_card(data, data["tpl"])
+        await callback.message.answer_document(
+            BufferedInputFile(img, filename="ramazon_tabrik.jpg"),
+            caption="Asl sifatdagi rasm. Uni saqlab, do'stlaringizga yuborishingiz mumkin. 🌙",
+        )
+    except Exception:
+        logging.exception("Faylni yuborishda xato")
+        await callback.message.answer("Kechirasiz, faylni yuborib bo'lmadi. Qayta urinib ko'ring.")
+
+
+@dp.message()
+async def other_handler(message: Message):
+    await message.answer("Tabrik yaratish uchun tugmani bosing 👇", reply_markup=menu_kb())
+
+
+# ---------- Server (bot uxlab qolmasligi uchun) ----------
 
 async def health(request):
     return web.Response(text="RAMADAN DESIGN ishlayapti")
