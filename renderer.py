@@ -16,16 +16,79 @@ WHITE = (245, 240, 230)
 # Rasm o'lchamlari (kenglik, balandlik)
 SIZES = {"story": (1080, 1920)}
 
+# Shablonlar: har birining fon rasmi va matn joylashuvi.
+TEMPLATES = {
+    "classic": {"file": "bg_classic.jpg", "y": 0.27, "width": 0.80, "scale": 1.0,
+                "dark": 110, "dark_cy": 0.45, "dark_h": 0.26},
+    "arch": {"file": "bg_arch.jpg", "y": 0.33, "width": 0.74, "scale": 0.95,
+             "dark": 0, "dark_cy": 0.5, "dark_h": 0.25},
+    "sunset": {"file": "bg_sunset.jpg", "y": 0.35, "width": 0.80, "scale": 0.90,
+               "dark": 150, "dark_cy": 0.52, "dark_h": 0.22},
+    "quran": {"file": "bg_quran.jpg", "y": 0.36, "width": 0.78, "scale": 0.88,
+              "dark": 60, "dark_cy": 0.52, "dark_h": 0.22},
+}
+
+
+def _classify(path):
+    """Fon rasmning qaysi shablonga tegishli ekanini rangi bo'yicha aniqlaydi."""
+    try:
+        im = Image.open(path).convert("RGB")
+    except Exception:
+        return None
+    if im.height / im.width < 1.5:  # faqat vertikal (9:16) rasmlar
+        return None
+    sm = im.resize((32, 56))
+    px = sm.load()
+
+    def mean(x0, x1, y0, y1):
+        tot, k = [0, 0, 0], 0
+        for x in range(x0, x1):
+            for y in range(y0, y1):
+                p = px[x, y]
+                tot[0] += p[0]
+                tot[1] += p[1]
+                tot[2] += p[2]
+                k += 1
+        return [v / k for v in tot]
+
+    all_r = mean(0, 32, 0, 56)[0]
+    top = mean(0, 32, 0, 14)
+    left = mean(0, 2, 20, 38)
+    if all_r > 70:
+        return "sunset"
+    if top[2] > top[0] + 3:
+        return "classic"
+    return "arch" if left[0] > 40 else "quran"
+
+
+_FOUND = {}
+
+
+def background_path(template_id):
+    """Shablon uchun fon rasm faylini topadi."""
+    named = os.path.join(BASE, TEMPLATES[template_id]["file"])
+    if os.path.exists(named):
+        return named
+    if not _FOUND:
+        for fn in sorted(os.listdir(BASE)):
+            if fn.lower().endswith((".jpg", ".jpeg", ".png")):
+                tid = _classify(os.path.join(BASE, fn))
+                if tid and tid not in _FOUND:
+                    _FOUND[tid] = os.path.join(BASE, fn)
+    if template_id not in _FOUND:
+        raise FileNotFoundError("Fon rasm topilmadi: " + template_id)
+    return _FOUND[template_id]
+
 
 def clean(text):
-    """Apostrofni o'zbek harfi belgisiga (ʻ) almashtiradi: o'z -> oʻz."""
-    for ch in ("'", "`", "’", "‘", "ʼ"):
-        text = text.replace(ch, "ʻ")
+    """Apostrofni o'zbek harfi belgisiga almashtiradi."""
+    for ch in ("'", "`", "\u2019", "\u2018", "\u02bc"):
+        text = text.replace(ch, "\u02bb")
     return text.strip()
 
 
 def font(path, size):
-    return ImageFont.truetype(path, size)
+    return ImageFont.truetype(path, int(size))
 
 
 def wrap(draw, text, fnt, max_width):
@@ -65,6 +128,21 @@ def gold_gradient(size):
         c = tuple(round(GOLD_TOP[i] * (1 - t) + GOLD_BOTTOM[i] * t) for i in range(3))
         px.line([(0, y), (w, y)], fill=c)
     return grad
+
+
+def darken_band(canvas, cy, half, alpha):
+    """Matn orqasini yumshoq qoraytiradi (o'qilishi oson bo'lsin)."""
+    if alpha <= 0:
+        return
+    w, h = canvas.size
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    top = int(cy - half)
+    span = int(half * 2)
+    for i in range(span):
+        a = int(alpha * (1 - abs(i - span / 2) / (span / 2)))
+        d.line([(0, top + i), (w, top + i)], fill=(0, 0, 8, max(a, 0)))
+    canvas.alpha_composite(layer)
 
 
 def draw_text_block(canvas, lines, fnt, center_x, y, line_gap, gold=False, color=WHITE):
@@ -109,22 +187,18 @@ def divider(canvas, center_x, y, width=360):
         d.polygon([(center_x + dx, y - s), (center_x + dx + s, y), (center_x + dx, y + s), (center_x + dx - s, y)], fill=gold)
 
 
-def render_card(bg_path, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story"):
+def render_card(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story"):
     """Tayyor tabrik rasmini JPEG baytlari sifatida qaytaradi."""
+    tpl = TEMPLATES[template_id]
+    s = tpl["scale"]
     size = SIZES[size_key]
     w, h = size
     cx = w // 2
-    max_w = int(w * 0.80)
+    max_w = int(w * tpl["width"])
 
+    bg_path = background_path(template_id)
     bg = cover(Image.open(bg_path).convert("RGB"), size).convert("RGBA")
-
-    # o'rtadagi matn joyi uchun yengil qoraytirish (o'qilishi oson bo'lsin)
-    dark = Image.new("RGBA", size, (0, 0, 0, 0))
-    dd = ImageDraw.Draw(dark)
-    for i in range(0, 1000):
-        a = int(110 * (1 - abs(i - 500) / 500))
-        dd.line([(0, int(h * 0.20) + i), (w, int(h * 0.20) + i)], fill=(0, 0, 8, max(a, 0)))
-    bg.alpha_composite(dark)
+    darken_band(bg, h * tpl["dark_cy"], h * tpl["dark_h"], tpl["dark"])
 
     name = clean(name)
     main_text = clean(main_text)
@@ -134,30 +208,30 @@ def render_card(bg_path, name, main_text, wish_text, closing="Ramazon muborak!",
     probe = ImageDraw.Draw(bg)
 
     # Ism: uzun bo'lsa shrift kichrayadi
-    size_name = 130
-    while size_name > 60 and probe.textlength(name, font=font(FONT_BOLD, size_name)) > max_w:
+    size_name = 130 * s
+    while size_name > 56 and probe.textlength(name, font=font(FONT_BOLD, size_name)) > max_w:
         size_name -= 4
     f_name = font(FONT_BOLD, size_name)
     name_lines = wrap(probe, name, f_name, max_w)
 
-    f_main = font(FONT_REG, 66)
+    f_main = font(FONT_REG, 66 * s)
     main_lines = wrap(probe, main_text, f_main, max_w)
 
-    f_wish = font(FONT_REG, 50)
+    f_wish = font(FONT_REG, 50 * s)
     wish_lines = wrap(probe, wish_text, f_wish, max_w)
 
-    f_close = font(FONT_ITALIC, 96)
+    f_close = font(FONT_ITALIC, 96 * s)
 
-    y = int(h * 0.27)
+    y = int(h * tpl["y"])
     y = draw_text_block(bg, name_lines, f_name, cx, y, int(size_name * 1.15), gold=True)
-    y += 20
-    y = draw_text_block(bg, main_lines, f_main, cx, y, 80)
-    y += 28
-    divider(bg, cx, y)
-    y += 52
-    y = draw_text_block(bg, wish_lines, f_wish, cx, y, 64)
-    y += 34
-    draw_text_block(bg, [closing], f_close, cx, y, 100, gold=True)
+    y += 20 * s
+    y = draw_text_block(bg, main_lines, f_main, cx, y, 80 * s)
+    y += 28 * s
+    divider(bg, cx, int(y), width=int(360 * s))
+    y += 52 * s
+    y = draw_text_block(bg, wish_lines, f_wish, cx, y, 64 * s)
+    y += 34 * s
+    draw_text_block(bg, [closing], f_close, cx, y, 100 * s, gold=True)
 
     out = io.BytesIO()
     bg.convert("RGB").save(out, "JPEG", quality=92)
