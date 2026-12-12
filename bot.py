@@ -5,6 +5,7 @@ import os
 from aiogram import Bot, Dispatcher
 from aiogram.filters import CommandStart
 from aiogram.types import Message
+from aiohttp import web
 
 # Token kodda yozilmaydi, serverning maxfiy sozlamasidan olinadi
 TOKEN = os.getenv("BOT_TOKEN")
@@ -23,7 +24,22 @@ async def start_handler(message: Message):
     )
 
 
+async def health(request):
+    return web.Response(text="RAMADAN DESIGN ishlayapti")
+
+
+async def run_web_server():
+    app = web.Application()
+    app.router.add_get("/", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
+
 async def main():
+    await run_web_server()
     bot = Bot(token=TOKEN)
     await dp.start_polling(bot)
 
