@@ -83,6 +83,12 @@ def record_download(uid):
     fire([["INCR", "stats:downloads"]])
 
 
+async def all_users():
+    """Botni ishlatgan barcha foydalanuvchilarning Telegram raqamlari."""
+    res = await _run([["SMEMBERS", "stats:users"]])
+    return [int(x) for x in (res[0] if res else None) or [] if str(x).isdigit()]
+
+
 def _pairs(flat):
     flat = flat or []
     return {flat[i]: int(flat[i + 1]) for i in range(0, len(flat) - 1, 2)}
