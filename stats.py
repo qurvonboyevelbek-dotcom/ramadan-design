@@ -6,8 +6,15 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
-URL = os.getenv("UPSTASH_REDIS_REST_URL", "").rstrip("/")
-TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "")
+
+def _clean(value):
+    """Nusxalashda tushib qolgan ko'rinmas belgi, bo'sh joy va tirnoqlarni olib tashlaydi."""
+    value = "".join(ch for ch in value if ch.isprintable())
+    return value.strip().strip("\"'").strip()
+
+
+URL = _clean(os.getenv("UPSTASH_REDIS_REST_URL", "")).rstrip("/")
+TOKEN = _clean(os.getenv("UPSTASH_REDIS_REST_TOKEN", ""))
 ENABLED = bool(URL and TOKEN)
 
 _session = None
