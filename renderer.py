@@ -48,6 +48,7 @@ TEMPLATES = {
 
 def templates_for(occasion):
     """Bayramga tegishli shablon nomlari ro'yxati."""
+    _scan_auto()
     return [k for k, v in TEMPLATES.items() if v["occasion"] == occasion]
 
 
@@ -116,6 +117,8 @@ _FOUND_NY = {}
 def background_path(template_id):
     """Shablon uchun fon rasm faylini topadi."""
     tpl = TEMPLATES[template_id]
+    if tpl.get("auto"):
+        return tpl["path"]
     if tpl.get("folder"):
         folder = os.path.join(BASE, tpl["folder"])
         named = os.path.join(folder, tpl["file"])
@@ -142,6 +145,53 @@ def background_path(template_id):
     if template_id not in _FOUND:
         raise FileNotFoundError("Fon rasm topilmadi: " + template_id)
     return _FOUND[template_id]
+
+
+def _scan_auto():
+    """Papkalardagi ("<bayram>_more") yangi fonlarni avtomatik shablon qiladi."""
+    if _AUTO_DONE:
+        return
+    _AUTO_DONE.append(1)
+    for occ in ("ramadan", "newyear"):
+        folder = os.path.join(BASE, occ + "_more")
+        if not os.path.isdir(folder):
+            continue
+        n = 0
+        for fn in sorted(os.listdir(folder)):
+            if fn.lower().endswith((".jpg", ".jpeg", ".png")):
+                n += 1
+                TEMPLATES[occ + "_more_" + str(n)] = {"occasion": occ, "auto": True,
+                                                       "path": os.path.join(folder, fn)}
+
+
+_AUTO_DONE = []
+
+
+def find_layout(bg, block_h):
+    """Rasmda matn uchun eng bo'sh joyni topadi va mavzuni (och/to'q) aniqlaydi."""
+    w, h = bg.size
+    gray = bg.convert("L").resize((108, 192))
+    edges = gray.filter(ImageFilter.FIND_EDGES)
+    ew = edges.load()
+    gw = gray.load()
+    x0, x1 = int(108 * 0.15), int(108 * 0.85)
+    row_busy = []
+    row_lum = []
+    for y in range(192):
+        eb = sum(ew[x, y] for x in range(x0, x1)) / (x1 - x0)
+        lm = sum(gw[x, y] for x in range(x0, x1)) / (x1 - x0)
+        row_busy.append(eb)
+        row_lum.append(lm)
+    rows = max(int(block_h / h * 192), 1)
+    best, best_cost = None, None
+    top_lim, bot_lim = int(192 * 0.10), int(192 * 0.90) - rows
+    for y in range(top_lim, max(bot_lim, top_lim + 1)):
+        cost = sum(row_busy[y:y + rows]) / rows
+        cost += abs((y + rows / 2) / 192 - 0.36) * 8  # markazga yaqinroq bo'lsin
+        if best_cost is None or cost < best_cost:
+            best, best_cost = y, cost
+    lum = sum(row_lum[best:best + rows]) / rows
+    return best / 192, lum
 
 
 def clean(text):
@@ -182,14 +232,21 @@ def cover(img, size):
     return img.crop((left, top, left + w, top + h))
 
 
-def gold_gradient(size):
-    """Tepadan pastga och oltindan to'q oltinga o'tuvchi rasm."""
+# Och fonlar uchun to'q ranglar
+LIGHT = {"gold_top": (178, 122, 28), "gold_bottom": (112, 72, 14), "text": (62, 40, 18),
+         "line": (150, 100, 30), "shadow": 0}
+DARK = {"gold_top": GOLD_TOP, "gold_bottom": GOLD_BOTTOM, "text": WHITE,
+        "line": GOLD_BOTTOM, "shadow": 200}
+
+
+def gold_gradient(size, top=GOLD_TOP, bottom=GOLD_BOTTOM):
+    """Tepadan pastga bir rangdan ikkinchisiga o'tuvchi rasm."""
     w, h = size
     grad = Image.new("RGB", (w, h))
     px = ImageDraw.Draw(grad)
     for y in range(h):
         t = y / max(h - 1, 1)
-        c = tuple(round(GOLD_TOP[i] * (1 - t) + GOLD_BOTTOM[i] * t) for i in range(3))
+        c = tuple(round(top[i] * (1 - t) + bottom[i] * t) for i in range(3))
         px.line([(0, y), (w, y)], fill=c)
     return grad
 
@@ -209,38 +266,39 @@ def darken_band(canvas, cy, half, alpha):
     canvas.alpha_composite(layer)
 
 
-def draw_text_block(canvas, lines, fnt, center_x, y, line_gap, gold=False, color=WHITE):
+def draw_text_block(canvas, lines, fnt, center_x, y, line_gap, gold=False, theme=DARK):
     """Qatorlarni markazda chizadi. Oxirgi qatordan keyingi y ni qaytaradi."""
     for line in lines:
         draw = ImageDraw.Draw(canvas)
         tw = draw.textlength(line, font=fnt)
         x = center_x - tw / 2
         # yumshoq soya (matn fonda yaxshi o'qilishi uchun)
-        shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        ImageDraw.Draw(shadow).text((x, y + 4), line, font=fnt, fill=(0, 0, 0, 200))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(10))
-        canvas.alpha_composite(shadow)
+        if theme["shadow"]:
+            shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+            ImageDraw.Draw(shadow).text((x, y + 4), line, font=fnt, fill=(0, 0, 0, theme["shadow"]))
+            shadow = shadow.filter(ImageFilter.GaussianBlur(10))
+            canvas.alpha_composite(shadow)
         if gold:
             mask = Image.new("L", canvas.size, 0)
             ImageDraw.Draw(mask).text((x, y), line, font=fnt, fill=255)
             bbox = fnt.getbbox(line)
             top = int(y + bbox[1])
             height = int(bbox[3] - bbox[1]) + 6
-            grad = gold_gradient((canvas.width, max(height, 1)))
+            grad = gold_gradient((canvas.width, max(height, 1)), theme["gold_top"], theme["gold_bottom"])
             layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
             layer.paste(grad, (0, top))
             layer.putalpha(mask)
             canvas.alpha_composite(layer)
         else:
-            ImageDraw.Draw(canvas).text((x, y), line, font=fnt, fill=color + (255,))
+            ImageDraw.Draw(canvas).text((x, y), line, font=fnt, fill=theme["text"] + (255,))
         y += line_gap
     return y
 
 
-def divider(canvas, center_x, y, width=360):
-    """Oltin chiziq va o'rtasida romb shaklidagi bezak."""
+def divider(canvas, center_x, y, width=360, color=GOLD_BOTTOM):
+    """Chiziq va o'rtasida romb shaklidagi bezak."""
     d = ImageDraw.Draw(canvas)
-    gold = GOLD_BOTTOM + (255,)
+    gold = tuple(color) + (255,)
     gap = 26
     d.line([(center_x - width // 2, y), (center_x - gap, y)], fill=gold, width=2)
     d.line([(center_x + gap, y), (center_x + width // 2, y)], fill=gold, width=2)
@@ -253,16 +311,17 @@ def divider(canvas, center_x, y, width=360):
 
 def render_card(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story"):
     """Tayyor tabrik rasmini JPEG baytlari sifatida qaytaradi."""
+    _scan_auto()
     tpl = TEMPLATES[template_id]
-    s = tpl["scale"]
+    auto = tpl.get("auto", False)
+    s = 0.85 if auto else tpl["scale"]
     size = SIZES[size_key]
     w, h = size
     cx = w // 2
-    max_w = int(w * tpl["width"])
+    max_w = int(w * (0.68 if auto else tpl["width"]))
 
     bg_path = background_path(template_id)
     bg = cover(Image.open(bg_path).convert("RGB"), size).convert("RGBA")
-    darken_band(bg, h * tpl["dark_cy"], h * tpl["dark_h"], tpl["dark"])
 
     name = clean(name)
     main_text = clean(main_text)
@@ -286,16 +345,31 @@ def render_card(template_id, name, main_text, wish_text, closing="Ramazon mubora
 
     f_close = font(FONT_ITALIC, 96 * s)
 
-    y = int(h * tpl["y"])
-    y = draw_text_block(bg, name_lines, f_name, cx, y, int(size_name * 1.15), gold=True)
+    theme = DARK
+    if auto:
+        # matn bloki balandligi
+        block_h = (len(name_lines) * int(size_name * 1.15) + 20 * s + len(main_lines) * 80 * s
+                   + 28 * s + 52 * s + len(wish_lines) * 64 * s + 34 * s + 100 * s)
+        ty, lum = find_layout(bg, block_h)
+        y = int(h * ty)
+        if lum > 165:
+            theme = LIGHT
+        else:
+            alpha = max(0, min(200, int((lum - 45) * 2.2)))
+            darken_band(bg, y + block_h / 2, block_h / 2 + 90, alpha)
+    else:
+        darken_band(bg, h * tpl["dark_cy"], h * tpl["dark_h"], tpl["dark"])
+        y = int(h * tpl["y"])
+
+    y = draw_text_block(bg, name_lines, f_name, cx, y, int(size_name * 1.15), gold=True, theme=theme)
     y += 20 * s
-    y = draw_text_block(bg, main_lines, f_main, cx, y, 80 * s)
+    y = draw_text_block(bg, main_lines, f_main, cx, y, 80 * s, theme=theme)
     y += 28 * s
-    divider(bg, cx, int(y), width=int(360 * s))
+    divider(bg, cx, int(y), width=int(360 * s), color=theme["line"])
     y += 52 * s
-    y = draw_text_block(bg, wish_lines, f_wish, cx, y, 64 * s)
+    y = draw_text_block(bg, wish_lines, f_wish, cx, y, 64 * s, theme=theme)
     y += 34 * s
-    draw_text_block(bg, [closing], f_close, cx, y, 100 * s, gold=True)
+    draw_text_block(bg, [closing], f_close, cx, y, 100 * s, gold=True, theme=theme)
 
     out = io.BytesIO()
     bg.convert("RGB").save(out, "JPEG", quality=92)
