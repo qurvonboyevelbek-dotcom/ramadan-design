@@ -39,20 +39,20 @@ class Form(StatesGroup):
 #   o - bayram raqami, a - kim uchun raqami, w - matn raqami
 # Shunday qilib bot yangilansa ham eski tugmalar ishlayveradi.
 
+CODES = {o["code"]: key for key, o in OCCASIONS.items()}
+
+
 def tpl_code(tid):
-    if tid.startswith("ramadan_more_"):
-        return "R" + tid[len("ramadan_more_"):]
-    if tid.startswith("newyear_more_"):
-        return "N" + tid[len("newyear_more_"):]
+    """Shablon nomini tugmaga sig'adigan qisqa kodga aylantiradi."""
+    if "_more_" in tid:
+        occ, num = tid.split("_more_", 1)
+        return OCCASIONS[occ]["code"] + num
     return tid
 
 
 def tpl_decode(code):
-    if len(code) > 1 and code[1:].isdigit():
-        if code[0] == "R":
-            return "ramadan_more_" + code[1:]
-        if code[0] == "N":
-            return "newyear_more_" + code[1:]
+    if len(code) > 1 and code[1:].isdigit() and code[0] in CODES:
+        return CODES[code[0]] + "_more_" + code[1:]
     return code
 
 
