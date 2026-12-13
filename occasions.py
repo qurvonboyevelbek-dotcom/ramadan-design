@@ -60,8 +60,69 @@ NEWYEAR = {
     },
 }
 
-# Bayramlar: tugma yozuvi, tabrik oxiridagi so'z va matnlar
+BIRTHDAY = {
+    "parents": {
+        "button": "👨‍👩‍👧 Ota-onaga",
+        "prompt": (
+            "Ota-onangizga tabrik tayyorlaymiz. 💛\n"
+            "Rasmda ko'rinadigan ismni yozing.\n"
+            "Masalan: Dadajon yoki Onajon"
+        ),
+        "main": "sizni tug'ilgan kuningiz bilan chin dildan tabriklayman!",
+        "wishes": [
+            "Alloh sizga uzoq umr, mustahkam sog'lik va xotirjamlik ato qilsin!",
+            "Duolaringiz ijobat bo'lsin, uyingiz doim fayz va baraka bilan to'lsin!",
+            "Siz borligingiz uchun baxtliman. Sizni juda yaxshi ko'raman!",
+        ],
+    },
+    "friend": {
+        "button": "🤝 Do'stga",
+        "prompt": (
+            "Do'stingizga tabrik tayyorlaymiz. 🤝\n"
+            "Rasmda ko'rinadigan ismni yozing.\n"
+            "Masalan: Xurshidbek"
+        ),
+        "main": "sizni tug'ilgan kuningiz bilan tabriklayman!",
+        "wishes": [
+            "Orzularingiz ushalsin, omad va quvonch doim yor bo'lsin!",
+            "Yangi yoshingiz sizga yangi marralar va katta muvaffaqiyat olib kelsin!",
+            "Sog'lik, baxt va yaxshi insonlar doim yoningizda bo'lsin!",
+        ],
+    },
+    "close": {
+        "button": "❤️ Yaqin insonga",
+        "prompt": (
+            "Yaqin insoningizga tabrik tayyorlaymiz. ❤️\n"
+            "Rasmda ko'rinadigan ismni yozing.\n"
+            "Masalan: Dilnoza"
+        ),
+        "main": "sizni tug'ilgan kuningiz bilan yurakdan tabriklayman!",
+        "wishes": [
+            "Hayotingiz mehr, tinchlik va cheksiz baxtga to'lsin!",
+            "Yuragingiz doim iliq, kuningiz quvonchli, orzularingiz ravshan bo'lsin!",
+            "Siz bilan o'tgan har bir kun men uchun katta baxt. Omad yor bo'lsin!",
+        ],
+    },
+    "all": {
+        "button": "🌍 Boshqalarga",
+        "prompt": (
+            "Tabrik tayyorlaymiz. 🌍\n"
+            "Rasmda ko'rinadigan murojaatni yozing.\n"
+            "Masalan: Aziz ustoz yoki Hurmatli hamkasb"
+        ),
+        "main": "sizni tug'ilgan kuningiz bilan tabriklayman!",
+        "wishes": [
+            "Sizga mustahkam sog'lik, ishlaringizga omad va baraka tilayman!",
+            "Hayotingizda faqat quvonchli kunlar ko'p bo'lsin!",
+            "Niyatlaringiz amalga oshsin, yurtingiz va oilangiz tinch bo'lsin!",
+        ],
+    },
+}
+
+# Bayramlar: tugma yozuvi, tabrik oxiridagi so'z, qisqa kod (tugma uchun) va matnlar
 OCCASIONS = {
-    "ramadan": {"button": "🌙 Ramazon", "closing": "Ramazon muborak!", "audiences": RAMADAN},
-    "newyear": {"button": "🎄 Yangi yil", "closing": "Yangi yil muborak!", "audiences": NEWYEAR},
+    "ramadan": {"button": "🌙 Ramazon", "closing": "Ramazon muborak!", "code": "R", "audiences": RAMADAN},
+    "newyear": {"button": "🎄 Yangi yil", "closing": "Yangi yil muborak!", "code": "N", "audiences": NEWYEAR},
+    "birthday": {"button": "🎂 Tug'ilgan kun", "closing": "Tug'ilgan kun muborak!", "code": "B",
+                 "audiences": BIRTHDAY},
 }
