@@ -1,0 +1,120 @@
+"""RAMADAN DESIGN: oddiy statistika (Upstash Redis, bepul). Faqat raqamlar saqlanadi."""
+import asyncio
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+
+import aiohttp
+
+URL = os.getenv("UPSTASH_REDIS_REST_URL", "").rstrip("/")
+TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "")
+ENABLED = bool(URL and TOKEN)
+
+_session = None
+_tasks = set()
+
+
+def today(back=0):
+    """Toshkent vaqti bo'yicha sana (back kun oldin)."""
+    tz = timezone(timedelta(hours=5))
+    return (datetime.now(tz) - timedelta(days=back)).strftime("%Y-%m-%d")
+
+
+async def _run(commands):
+    """Bir nechta Redis buyrug'ini bir so'rovda yuboradi. Natijalar ro'yxatini qaytaradi."""
+    global _session
+    if not ENABLED:
+        return None
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8))
+    async with _session.post(
+        URL + "/pipeline", json=commands, headers={"Authorization": "Bearer " + TOKEN}
+    ) as resp:
+        data = await resp.json()
+    return [item.get("result") if isinstance(item, dict) else None for item in data]
+
+
+async def _safe(commands):
+    try:
+        await _run(commands)
+    except Exception:
+        logging.warning("Statistika yozilmadi", exc_info=True)
+
+
+def fire(commands):
+    """Buyruqni fonda yuboradi (bot ishini sekinlashtirmaydi, xato bo'lsa ham to'xtatmaydi)."""
+    if not ENABLED:
+        return
+    task = asyncio.create_task(_safe(commands))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+def _active_cmds(uid):
+    key = "stats:active:" + today()
+    return [["SADD", key, str(uid)], ["EXPIRE", key, "7776000"]]
+
+
+def record_user(uid):
+    fire([["SADD", "stats:users", str(uid)]] + _active_cmds(uid))
+
+
+def record_card(uid, occ, tpl):
+    fire(
+        [
+            ["INCR", "stats:cards"],
+            ["HINCRBY", "stats:occ", occ, "1"],
+            ["HINCRBY", "stats:tpl", tpl, "1"],
+            ["HINCRBY", "stats:daycards", today(), "1"],
+            ["SADD", "stats:users", str(uid)],
+        ]
+        + _active_cmds(uid)
+    )
+
+
+def record_download(uid):
+    fire([["INCR", "stats:downloads"]])
+
+
+def _pairs(flat):
+    flat = flat or []
+    return {flat[i]: int(flat[i + 1]) for i in range(0, len(flat) - 1, 2)}
+
+
+async def report(occ_names):
+    """Adminga ko'rsatiladigan hisobot matni."""
+    if not ENABLED:
+        return "Statistika yoqilmagan. Render'da UPSTASH kalitlari kiritilmagan."
+    cmds = [
+        ["SCARD", "stats:users"],
+        ["GET", "stats:cards"],
+        ["GET", "stats:downloads"],
+        ["SCARD", "stats:active:" + today()],
+        ["HGETALL", "stats:occ"],
+        ["HGETALL", "stats:tpl"],
+    ] + [["HGET", "stats:daycards", today(i)] for i in range(7)]
+    res = await _run(cmds)
+    users, cards, downloads, active = (int(x or 0) for x in res[:4])
+    occ = _pairs(res[4])
+    tpl = _pairs(res[5])
+    days = [int(x or 0) for x in res[6:13]]
+
+    lines = [
+        "📊 Statistika",
+        "",
+        "👥 Foydalanuvchilar: %d" % users,
+        "🟢 Bugun faol: %d" % active,
+        "🖼 Yasalgan tabriklar: %d" % cards,
+        "📥 Asl sifatda yuklangan: %d" % downloads,
+        "",
+        "🗓 Tabriklar (bugun / 7 kun): %d / %d" % (days[0], sum(days)),
+    ]
+    if occ:
+        lines += ["", "🎉 Bayramlar:"]
+        for k, v in sorted(occ.items(), key=lambda kv: -kv[1]):
+            lines.append("• %s: %d" % (occ_names.get(k, k), v))
+    if tpl:
+        lines += ["", "🏆 Eng ko'p tanlangan dizaynlar:"]
+        for k, v in sorted(tpl.items(), key=lambda kv: -kv[1])[:5]:
+            lines.append("• %s: %d" % (k, v))
+    return "\n".join(lines)
