@@ -82,10 +82,12 @@ def unpack(raw):
 
 
 def clean_name(name):
-    """Apostrof belgilarini bitta turga keltiradi."""
+    """Apostroflarni bir xil qiladi, harf, raqam va emojidan boshqa belgilarni olib tashlaydi."""
     for ch in ("’", "‘", "ʼ", "ʻ", "`"):
         name = name.replace(ch, "'")
-    return " ".join(name.split())
+    kept = [ch for ch in name
+            if ch.isalpha() or ch.isdigit() or ch in " '-." or renderer.is_emoji_char(ch)]
+    return " ".join("".join(kept).split())
 
 
 # ---------- Tugmalar ----------
@@ -235,7 +237,7 @@ async def name_handler(message: Message, state: FSMContext):
         await message.answer("Iltimos, ismni matn ko'rinishida yozing.")
         return
     if len(name) > MAX_NAME_CHARS or len(name.encode("utf-8")) > MAX_NAME_BYTES:
-        await message.answer("Ism juda uzun. Iltimos, 24 belgigacha qisqaroq yozing.")
+        await message.answer("Ism juda uzun. Iltimos, qisqaroq yozing (24 belgigacha, emoji ham hisobga olinadi).")
         return
     data = await state.get_data()
     await state.clear()
