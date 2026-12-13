@@ -14,6 +14,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiohttp import web
 
 import renderer
@@ -26,6 +27,7 @@ if not TOKEN:
     raise RuntimeError("BOT_TOKEN topilmadi. Uni sozlamalarga kiriting.")
 
 dp = Dispatcher()
+BG_TASKS = set()  # fonda ishlayotgan vazifalar to'xtab qolmasligi uchun
 
 # Statistikani ko'ra oladigan odam(lar) Telegram raqami (Render'da ADMIN_ID)
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_ID", "").replace(" ", "").split(",") if x.isdigit()}
@@ -218,6 +220,101 @@ async def stats_handler(message: Message):
         logging.exception("Statistika o'qilmadi")
         text = "Statistikani o'qib bo'lmadi.\nSabab: %s: %s" % (type(e).__name__, str(e)[:200])
     await message.answer(text)
+
+
+# ---------- Hammaga xabar yuborish (faqat admin) ----------
+
+PENDING = {}  # admin raqami -> yuboriladigan matn (tasdiqlashni kutmoqda)
+
+
+def confirm_kb():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Yuborish", callback_data="bc|y"),
+                InlineKeyboardButton(text="❌ Bekor qilish", callback_data="bc|n"),
+            ]
+        ]
+    )
+
+
+@dp.message(Command("send"))
+async def send_handler(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await state.clear()
+    parts = (message.text or "").split(None, 1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer(
+            "Hammaga xabar yuborish uchun buyruqdan keyin matnni yozing.\n\n"
+            "Masalan:\n/send Assalomu alaykum! Yangi dizaynlar qo'shildi 🎨"
+        )
+        return
+    text = parts[1].strip()
+    if len(text) > 3500:
+        await message.answer("Matn juda uzun. Iltimos, qisqartiring.")
+        return
+    try:
+        count = len(await stats.all_users())
+    except Exception as e:
+        logging.exception("Foydalanuvchilar ro'yxati o'qilmadi")
+        await message.answer("Ro'yxatni o'qib bo'lmadi.\nSabab: %s: %s" % (type(e).__name__, str(e)[:200]))
+        return
+    PENDING[message.from_user.id] = text
+    await message.answer(
+        "Mana shu xabar %d ta foydalanuvchiga yuboriladi:\n\n%s" % (count, text),
+        reply_markup=confirm_kb(),
+    )
+
+
+async def broadcast(bot, admin_id, text):
+    ok = blocked = failed = 0
+    try:
+        users = await stats.all_users()
+    except Exception:
+        logging.exception("Foydalanuvchilar ro'yxati o'qilmadi")
+        await bot.send_message(admin_id, "Ro'yxatni o'qib bo'lmadi, xabar yuborilmadi.")
+        return
+    for uid in users:
+        try:
+            await bot.send_message(uid, text)
+            ok += 1
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(e.retry_after + 1)
+            try:
+                await bot.send_message(uid, text)
+                ok += 1
+            except Exception:
+                failed += 1
+        except TelegramForbiddenError:
+            blocked += 1  # foydalanuvchi botni to'xtatgan
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)  # Telegram chegarasidan oshmaslik uchun
+    await bot.send_message(
+        admin_id,
+        "Yuborish tugadi ✅\nYetkazildi: %d\nBotni to'xtatganlar: %d\nXato: %d" % (ok, blocked, failed),
+    )
+
+
+@dp.callback_query(F.data.startswith("bc|"))
+async def broadcast_handler(callback: CallbackQuery):
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer()
+        return
+    text = PENDING.pop(callback.from_user.id, None)
+    if callback.data == "bc|n":
+        await callback.answer("Bekor qilindi")
+        return
+    if not text:
+        await callback.answer()
+        await callback.message.answer("Xabar topilmadi. /send ni qaytadan yozing.")
+        return
+    await callback.answer("Yuborish boshlandi")
+    await callback.message.edit_reply_markup(reply_markup=None)
+    task = asyncio.create_task(broadcast(callback.bot, callback.from_user.id, text))
+    BG_TASKS.add(task)
+    task.add_done_callback(BG_TASKS.discard)
 
 
 @dp.callback_query(F.data == "create")
