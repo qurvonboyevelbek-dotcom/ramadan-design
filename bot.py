@@ -214,9 +214,9 @@ async def stats_handler(message: Message):
         return
     try:
         text = await stats.report({k: o["button"] for k, o in OCCASIONS.items()})
-    except Exception:
+    except Exception as e:
         logging.exception("Statistika o'qilmadi")
-        text = "Statistikani o'qib bo'lmadi. Render Logs ni tekshiring."
+        text = "Statistikani o'qib bo'lmadi.\nSabab: %s: %s" % (type(e).__name__, str(e)[:200])
     await message.answer(text)
 
 
