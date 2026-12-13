@@ -8,6 +8,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 FONT_BOLD = os.path.join(BASE, "Cardo-Bold.ttf")
 FONT_REG = os.path.join(BASE, "Cardo-Regular.ttf")
 FONT_ITALIC = os.path.join(BASE, "Cardo-Italic.ttf")
+EMOJI_FONT = os.path.join(BASE, "NotoColorEmoji.ttf")
 
 GOLD_TOP = (255, 232, 160)
 GOLD_BOTTOM = (214, 160, 70)
@@ -194,6 +195,74 @@ def find_layout(bg, block_h):
     return best / 192, lum
 
 
+# ---------- Emoji (rangli belgilar) ----------
+_EMOJI_RANGES = (
+    (0x1F000, 0x1FAFF), (0x2600, 0x27BF), (0x2300, 0x23FF), (0x2B00, 0x2BFF),
+    (0x25A0, 0x25FF), (0x2190, 0x21FF), (0x2900, 0x297F), (0xE0020, 0xE007F),
+)
+_EMOJI_SINGLE = {0x200D, 0xFE0F, 0x20E3, 0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139,
+                 0x3030, 0x303D, 0x3297, 0x3299}
+_emoji_font_obj = []
+_emoji_cache = {}
+
+
+def is_emoji_char(ch):
+    cp = ord(ch)
+    if cp in _EMOJI_SINGLE:
+        return True
+    return any(a <= cp <= b for a, b in _EMOJI_RANGES)
+
+
+def has_emoji_font():
+    return os.path.exists(EMOJI_FONT)
+
+
+def split_runs(text):
+    """Matnni [(emoji_mi, bo'lak), ...] ko'rinishida bo'ladi."""
+    if not has_emoji_font():
+        return [(False, "".join(c for c in text if not is_emoji_char(c)))]
+    runs = []
+    for ch in text:
+        e = is_emoji_char(ch)
+        if runs and runs[-1][0] == e:
+            runs[-1] = (e, runs[-1][1] + ch)
+        else:
+            runs.append((e, ch))
+    return runs
+
+
+def emoji_image(cluster, size):
+    """Emoji bo'lagini matn shrifti o'lchamiga moslab rasm qilib beradi."""
+    key = (cluster, int(size))
+    if key in _emoji_cache:
+        return _emoji_cache[key]
+    if not _emoji_font_obj:
+        _emoji_font_obj.append(ImageFont.truetype(EMOJI_FONT, 109))
+    ef = _emoji_font_obj[0]
+    tmp = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
+    w = tmp.textlength(cluster, font=ef, embedded_color=True)
+    im = Image.new("RGBA", (int(w) + 4, 140), (0, 0, 0, 0))
+    ImageDraw.Draw(im).text((0, 4), cluster, font=ef, embedded_color=True)
+    k = size * 0.85 / 120
+    im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+    if len(_emoji_cache) > 200:
+        _emoji_cache.clear()
+    _emoji_cache[key] = im
+    return im
+
+
+def text_width(text, fnt):
+    """Matn kengligi (emoji bilan birga)."""
+    probe = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
+    total = 0
+    for is_e, seg in split_runs(text):
+        if is_e:
+            total += emoji_image(seg, fnt.size).width
+        else:
+            total += probe.textlength(seg, font=fnt)
+    return total
+
+
 def clean(text):
     """Apostrofni o'zbek harfi belgisiga (ʻ) almashtiradi: o'z -> oʻz."""
     for ch in ("'", "`", "’", "‘", "ʼ"):
@@ -211,7 +280,7 @@ def wrap(draw, text, fnt, max_width):
     lines, line = [], ""
     for w in words:
         test = (line + " " + w).strip()
-        if draw.textlength(test, font=fnt) <= max_width:
+        if text_width(test, fnt) <= max_width:
             line = test
         else:
             if line:
@@ -266,31 +335,54 @@ def darken_band(canvas, cy, half, alpha):
     canvas.alpha_composite(layer)
 
 
+def _draw_segment(canvas, seg, fnt, x, y, gold, theme):
+    """Bitta oddiy matn bo'lagini chizadi (soya va oltin gradient bilan)."""
+    if not seg.strip():
+        return
+    if theme["shadow"]:
+        shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        ImageDraw.Draw(shadow).text((x, y + 4), seg, font=fnt, fill=(0, 0, 0, theme["shadow"]))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(10))
+        canvas.alpha_composite(shadow)
+    if gold:
+        mask = Image.new("L", canvas.size, 0)
+        ImageDraw.Draw(mask).text((x, y), seg, font=fnt, fill=255)
+        bbox = fnt.getbbox(seg)
+        top = int(y + bbox[1])
+        height = int(bbox[3] - bbox[1]) + 6
+        grad = gold_gradient((canvas.width, max(height, 1)), theme["gold_top"], theme["gold_bottom"])
+        layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        layer.paste(grad, (0, top))
+        layer.putalpha(mask)
+        canvas.alpha_composite(layer)
+    else:
+        ImageDraw.Draw(canvas).text((x, y), seg, font=fnt, fill=theme["text"] + (255,))
+
+
+def _draw_emoji(canvas, cluster, fnt, x, y, theme):
+    im = emoji_image(cluster, fnt.size)
+    cap = fnt.getbbox("H")
+    cy = y + (cap[1] + cap[3]) / 2
+    dest = (int(x), int(cy - im.height / 2))
+    if theme["shadow"]:
+        sh = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        sh.putalpha(im.getchannel("A").point(lambda v: int(v * 0.5)))
+        canvas.alpha_composite(sh, dest=(dest[0], dest[1] + 4))
+    canvas.alpha_composite(im, dest=dest)
+
+
 def draw_text_block(canvas, lines, fnt, center_x, y, line_gap, gold=False, theme=DARK):
     """Qatorlarni markazda chizadi. Oxirgi qatordan keyingi y ni qaytaradi."""
+    probe = ImageDraw.Draw(canvas)
     for line in lines:
-        draw = ImageDraw.Draw(canvas)
-        tw = draw.textlength(line, font=fnt)
-        x = center_x - tw / 2
-        # yumshoq soya (matn fonda yaxshi o'qilishi uchun)
-        if theme["shadow"]:
-            shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-            ImageDraw.Draw(shadow).text((x, y + 4), line, font=fnt, fill=(0, 0, 0, theme["shadow"]))
-            shadow = shadow.filter(ImageFilter.GaussianBlur(10))
-            canvas.alpha_composite(shadow)
-        if gold:
-            mask = Image.new("L", canvas.size, 0)
-            ImageDraw.Draw(mask).text((x, y), line, font=fnt, fill=255)
-            bbox = fnt.getbbox(line)
-            top = int(y + bbox[1])
-            height = int(bbox[3] - bbox[1]) + 6
-            grad = gold_gradient((canvas.width, max(height, 1)), theme["gold_top"], theme["gold_bottom"])
-            layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-            layer.paste(grad, (0, top))
-            layer.putalpha(mask)
-            canvas.alpha_composite(layer)
-        else:
-            ImageDraw.Draw(canvas).text((x, y), line, font=fnt, fill=theme["text"] + (255,))
+        x = center_x - text_width(line, fnt) / 2
+        for is_e, seg in split_runs(line):
+            if is_e:
+                _draw_emoji(canvas, seg, fnt, x, y, theme)
+                x += emoji_image(seg, fnt.size).width
+            else:
+                _draw_segment(canvas, seg, fnt, x, y, gold, theme)
+                x += probe.textlength(seg, font=fnt)
         y += line_gap
     return y
 
@@ -332,7 +424,7 @@ def render_card(template_id, name, main_text, wish_text, closing="Ramazon mubora
 
     # Ism: uzun bo'lsa shrift kichrayadi
     size_name = 130 * s
-    while size_name > 56 and probe.textlength(name, font=font(FONT_BOLD, size_name)) > max_w:
+    while size_name > 56 and text_width(name, font(FONT_BOLD, size_name)) > max_w:
         size_name -= 4
     f_name = font(FONT_BOLD, size_name)
     name_lines = wrap(probe, name, f_name, max_w)
