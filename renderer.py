@@ -17,20 +17,68 @@ WHITE = (245, 240, 230)
 SIZES = {"story": (1080, 1920)}
 
 # Shablonlar: har birining fon rasmi va matn joylashuvi.
+#   y       - matn boshlanadigan joy (rasm balandligiga nisbatan)
+#   width   - matn kengligi (rasm kengligiga nisbatan)
+#   scale   - shrift o'lchami koeffitsienti
+#   dark    - matn orqasini qoraytirish kuchi (0-255)
+#   dark_cy - qoraytirish markazi (rasm balandligiga nisbatan)
+#   dark_h  - qoraytirish balandligi yarmi (rasm balandligiga nisbatan)
 TEMPLATES = {
-    "classic": {"file": "bg_classic.jpg", "y": 0.27, "width": 0.80, "scale": 1.0,
+    "classic": {"occasion": "ramadan", "file": "bg_classic.jpg", "y": 0.27, "width": 0.80, "scale": 1.0,
                 "dark": 110, "dark_cy": 0.45, "dark_h": 0.26},
-    "arch": {"file": "bg_arch.jpg", "y": 0.33, "width": 0.74, "scale": 0.95,
+    "arch": {"occasion": "ramadan", "file": "bg_arch.jpg", "y": 0.33, "width": 0.74, "scale": 0.95,
              "dark": 0, "dark_cy": 0.5, "dark_h": 0.25},
-    "sunset": {"file": "bg_sunset.jpg", "y": 0.35, "width": 0.80, "scale": 0.90,
+    "sunset": {"occasion": "ramadan", "file": "bg_sunset.jpg", "y": 0.35, "width": 0.80, "scale": 0.90,
                "dark": 150, "dark_cy": 0.52, "dark_h": 0.22},
-    "quran": {"file": "bg_quran.jpg", "y": 0.36, "width": 0.78, "scale": 0.88,
+    "quran": {"occasion": "ramadan", "file": "bg_quran.jpg", "y": 0.36, "width": 0.78, "scale": 0.88,
               "dark": 60, "dark_cy": 0.52, "dark_h": 0.22},
+    # Yangi yil shablonlari: fon rasmlar "newyear" papkasida turadi
+    "ny_tree": {"occasion": "newyear", "folder": "newyear", "file": "ny_tree.png", "y": 0.12, "width": 0.80,
+                "scale": 0.85, "dark": 0, "dark_cy": 0.35, "dark_h": 0.25},
+    "ny_red": {"occasion": "newyear", "folder": "newyear", "file": "ny_red.png", "y": 0.31, "width": 0.76,
+               "scale": 0.85, "dark": 130, "dark_cy": 0.48, "dark_h": 0.24},
+    "ny_snow": {"occasion": "newyear", "folder": "newyear", "file": "ny_snow.png", "y": 0.14, "width": 0.80,
+                "scale": 0.85, "dark": 185, "dark_cy": 0.31, "dark_h": 0.24},
+    "ny_city": {"occasion": "newyear", "folder": "newyear", "file": "ny_city.png", "y": 0.26, "width": 0.80,
+                "scale": 0.85, "dark": 140, "dark_cy": 0.42, "dark_h": 0.26},
+    "ny_gold": {"occasion": "newyear", "folder": "newyear", "file": "ny_gold.png", "y": 0.27, "width": 0.56,
+                "scale": 0.72, "dark": 0, "dark_cy": 0.45, "dark_h": 0.25},
 }
 
 
+def templates_for(occasion):
+    """Bayramga tegishli shablon nomlari ro'yxati."""
+    return [k for k, v in TEMPLATES.items() if v["occasion"] == occasion]
+
+
+def _classify_ny(path):
+    """Yangi yil fonlarini rangi bo'yicha aniqlaydi (iPhone nomni o'zgartirgani uchun)."""
+    try:
+        im = Image.open(path).convert("RGB")
+    except Exception:
+        return None
+    if im.height / im.width < 1.5:
+        return None
+    sm = im.resize((32, 56))
+    n = 32 * 56
+    r = g = b = 0
+    for p in sm.getdata():
+        r += p[0]
+        g += p[1]
+        b += p[2]
+    r, g, b = r / n, g / n, b / n
+    if (r + g + b) / 3 > 100:
+        return "ny_snow"
+    if r > 95:
+        return "ny_red"
+    if r > 1.8 * b:
+        return "ny_gold"
+    return "ny_tree" if (r + g + b) / 3 < 40 else "ny_city"
+
+
 def _classify(path):
-    """Fon rasmning qaysi shablonga tegishli ekanini rangi bo'yicha aniqlaydi."""
+    """Fon rasmning qaysi shablonga tegishli ekanini rangi bo'yicha aniqlaydi.
+    (iPhone rasm nomlarini o'zgartirib yuborgani uchun nomga tayanmaymiz.)"""
     try:
         im = Image.open(path).convert("RGB")
     except Exception:
@@ -62,11 +110,27 @@ def _classify(path):
 
 
 _FOUND = {}
+_FOUND_NY = {}
 
 
 def background_path(template_id):
     """Shablon uchun fon rasm faylini topadi."""
-    named = os.path.join(BASE, TEMPLATES[template_id]["file"])
+    tpl = TEMPLATES[template_id]
+    if tpl.get("folder"):
+        folder = os.path.join(BASE, tpl["folder"])
+        named = os.path.join(folder, tpl["file"])
+        if os.path.exists(named):
+            return named
+        if not _FOUND_NY and os.path.isdir(folder):
+            for fn in sorted(os.listdir(folder)):
+                if fn.lower().endswith((".jpg", ".jpeg", ".png")):
+                    tid = _classify_ny(os.path.join(folder, fn))
+                    if tid and tid not in _FOUND_NY:
+                        _FOUND_NY[tid] = os.path.join(folder, fn)
+        if template_id not in _FOUND_NY:
+            raise FileNotFoundError("Fon rasm topilmadi: " + template_id)
+        return _FOUND_NY[template_id]
+    named = os.path.join(BASE, tpl["file"])
     if os.path.exists(named):
         return named
     if not _FOUND:
@@ -81,9 +145,9 @@ def background_path(template_id):
 
 
 def clean(text):
-    """Apostrofni o'zbek harfi belgisiga almashtiradi."""
-    for ch in ("'", "`", "\u2019", "\u2018", "\u02bc"):
-        text = text.replace(ch, "\u02bb")
+    """Apostrofni o'zbek harfi belgisiga (ʻ) almashtiradi: o'z -> oʻz."""
+    for ch in ("'", "`", "’", "‘", "ʼ"):
+        text = text.replace(ch, "ʻ")
     return text.strip()
 
 
