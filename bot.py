@@ -26,9 +26,66 @@ if not TOKEN:
 
 dp = Dispatcher()
 
+MAX_NAME_CHARS = 24
+MAX_NAME_BYTES = 48  # tugma ichiga sig'ishi uchun (Telegram chegarasi 64 bayt)
+
 
 class Form(StatesGroup):
     waiting_name = State()
+
+
+# ---------- Ma'lumotni tugma ichiga yozish va o'qish ----------
+# Tugma matni: "amal|oaw|shablon|ism"
+#   o - bayram raqami, a - kim uchun raqami, w - matn raqami
+# Shunday qilib bot yangilansa ham eski tugmalar ishlayveradi.
+
+def tpl_code(tid):
+    if tid.startswith("ramadan_more_"):
+        return "R" + tid[len("ramadan_more_"):]
+    if tid.startswith("newyear_more_"):
+        return "N" + tid[len("newyear_more_"):]
+    return tid
+
+
+def tpl_decode(code):
+    if len(code) > 1 and code[1:].isdigit():
+        if code[0] == "R":
+            return "ramadan_more_" + code[1:]
+        if code[0] == "N":
+            return "newyear_more_" + code[1:]
+    return code
+
+
+def pack(act, occ, aud, wish, tpl, name):
+    o = list(OCCASIONS).index(occ)
+    a = list(OCCASIONS[occ]["audiences"]).index(aud)
+    return "%s|%d%d%d|%s|%s" % (act, o, a, wish, tpl_code(tpl) if tpl else "-", name)
+
+
+def unpack(raw):
+    """Tugma matnidan ma'lumotni tiklaydi. Xato bo'lsa None qaytaradi."""
+    try:
+        act, ids, tpl, name = raw.split("|", 3)
+        occ = list(OCCASIONS)[int(ids[0])]
+        aud = list(OCCASIONS[occ]["audiences"])[int(ids[1])]
+        wish = int(ids[2])
+        OCCASIONS[occ]["audiences"][aud]["wishes"][wish]
+        renderer.templates_for(occ)  # yangi fonlarni ro'yxatga oladi
+        tpl = tpl_decode(tpl)
+        if tpl == "-" or tpl not in renderer.TEMPLATES:
+            tpl = None
+        if not name:
+            return None
+        return {"act": act, "occ": occ, "aud": aud, "wish": wish, "tpl": tpl, "name": name}
+    except (ValueError, IndexError, KeyError):
+        return None
+
+
+def clean_name(name):
+    """Apostrof belgilarini bitta turga keltiradi."""
+    for ch in ("’", "‘", "ʼ", "ʻ", "`"):
+        name = name.replace(ch, "'")
+    return " ".join(name.split())
 
 
 # ---------- Tugmalar ----------
@@ -41,33 +98,41 @@ def menu_kb():
 
 def occasion_kb():
     rows = [
-        [InlineKeyboardButton(text=o["button"], callback_data="occ:" + key)]
-        for key, o in OCCASIONS.items()
+        [InlineKeyboardButton(text=o["button"], callback_data="o|%d" % i)]
+        for i, o in enumerate(OCCASIONS.values())
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def audience_kb(occ):
+    o = list(OCCASIONS).index(occ)
     rows = [
-        [InlineKeyboardButton(text=a["button"], callback_data="aud:" + key)]
-        for key, a in OCCASIONS[occ]["audiences"].items()
+        [InlineKeyboardButton(text=a["button"], callback_data="a|%d%d" % (o, i))]
+        for i, a in enumerate(OCCASIONS[occ]["audiences"].values())
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def wishes_kb(count):
-    row = [InlineKeyboardButton(text=str(i + 1), callback_data="wish:" + str(i)) for i in range(count)]
+def wishes_kb(occ, aud, name):
+    count = len(OCCASIONS[occ]["audiences"][aud]["wishes"])
+    row = [
+        InlineKeyboardButton(text=str(i + 1), callback_data=pack("p", occ, aud, i, None, name))
+        for i in range(count)
+    ]
     return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
-def result_kb():
+def result_kb(d, tpl):
+    def cb(act):
+        return pack(act, d["occ"], d["aud"], d["wish"], tpl, d["name"])
+
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="🔄 Boshqa dizayn", callback_data="again"),
-                InlineKeyboardButton(text="✍️ Boshqa matn", callback_data="rewish"),
+                InlineKeyboardButton(text="🔄 Boshqa dizayn", callback_data=cb("g")),
+                InlineKeyboardButton(text="✍️ Boshqa matn", callback_data=cb("w")),
             ],
-            [InlineKeyboardButton(text="📥 Asl sifatda yuklash", callback_data="download")],
+            [InlineKeyboardButton(text="📥 Asl sifatda yuklash", callback_data=cb("d"))],
             [InlineKeyboardButton(text="✨ Yangi tabrik", callback_data="create")],
         ]
     )
@@ -85,26 +150,25 @@ WELCOME = (
 LOST = "Ma'lumot topilmadi. Iltimos, tabrikni boshidan yarating."
 
 
-async def build_card(data, template_id):
-    occ = OCCASIONS[data["occ"]]
-    aud = occ["audiences"][data["aud"]]
-    wish = aud["wishes"][data["wish"]]
+async def build_card(d, template_id):
+    occ = OCCASIONS[d["occ"]]
+    aud = occ["audiences"][d["aud"]]
+    wish = aud["wishes"][d["wish"]]
     return await asyncio.to_thread(
-        renderer.render_card, template_id, data["name"], aud["main"], wish, occ["closing"]
+        renderer.render_card, template_id, d["name"], aud["main"], wish, occ["closing"]
     )
 
 
-async def send_card(target, state, data, template_id):
-    """Tayyor rasmni yuboradi va oxirgi shablonni eslab qoladi."""
+async def send_card(target, d, template_id):
+    """Tayyor rasmni yuboradi."""
     wait = await target.answer("Tabrik tayyorlanmoqda... ✨")
     try:
-        img = await build_card(data, template_id)
+        img = await build_card(d, template_id)
         await target.answer_photo(
             BufferedInputFile(img, filename="tabrik.jpg"),
-            caption=OCCASIONS[data["occ"]]["closing"] + " ✨",
-            reply_markup=result_kb(),
+            caption=OCCASIONS[d["occ"]]["closing"] + " ✨",
+            reply_markup=result_kb(d, template_id),
         )
-        await state.update_data(tpl=template_id)
     except Exception:
         logging.exception("Rasm yasashda xato")
         await target.answer("Kechirasiz, rasm yasashda xatolik bo'ldi. Qayta urinib ko'ring.")
@@ -115,16 +179,12 @@ async def send_card(target, state, data, template_id):
             pass
 
 
-async def show_wishes(target, data):
-    aud = OCCASIONS[data["occ"]]["audiences"][data["aud"]]
+async def show_wishes(target, occ, aud, name):
+    a = OCCASIONS[occ]["audiences"][aud]
     lines = ["Tabrik matnini tanlang:\n"]
-    for i, w in enumerate(aud["wishes"]):
+    for i, w in enumerate(a["wishes"]):
         lines.append(str(i + 1) + ") " + w + "\n")
-    await target.answer("\n".join(lines), reply_markup=wishes_kb(len(aud["wishes"])))
-
-
-def has_data(data, *keys):
-    return all(k in data for k in keys)
+    await target.answer("\n".join(lines), reply_markup=wishes_kb(occ, aud, name))
 
 
 # ---------- Buyruqlar va tugmalar ----------
@@ -142,95 +202,90 @@ async def create_handler(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer("Qaysi bayram uchun tabrik tayyorlaymiz?", reply_markup=occasion_kb())
 
 
-@dp.callback_query(F.data.startswith("occ:"))
+@dp.callback_query(F.data.startswith("o|"))
 async def occasion_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    key = callback.data.split(":", 1)[1]
-    if key not in OCCASIONS:
+    try:
+        occ = list(OCCASIONS)[int(callback.data.split("|", 1)[1])]
+    except (ValueError, IndexError):
         return
     await state.clear()
-    await state.update_data(occ=key)
-    await callback.message.answer("Tabrik kimga atalgan?", reply_markup=audience_kb(key))
+    await callback.message.answer("Tabrik kimga atalgan?", reply_markup=audience_kb(occ))
 
 
-@dp.callback_query(F.data.startswith("aud:"))
+@dp.callback_query(F.data.startswith("a|"))
 async def audience_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    data = await state.get_data()
-    if "occ" not in data:
-        await callback.message.answer(LOST, reply_markup=menu_kb())
+    try:
+        ids = callback.data.split("|", 1)[1]
+        occ = list(OCCASIONS)[int(ids[0])]
+        aud = list(OCCASIONS[occ]["audiences"])[int(ids[1])]
+    except (ValueError, IndexError):
         return
-    key = callback.data.split(":", 1)[1]
-    if key not in OCCASIONS[data["occ"]]["audiences"]:
-        return
-    await state.update_data(aud=key)
+    await state.clear()
+    await state.update_data(occ=occ, aud=aud)
     await state.set_state(Form.waiting_name)
-    await callback.message.answer(OCCASIONS[data["occ"]]["audiences"][key]["prompt"])
+    await callback.message.answer(OCCASIONS[occ]["audiences"][aud]["prompt"])
 
 
 @dp.message(Form.waiting_name)
 async def name_handler(message: Message, state: FSMContext):
-    name = (message.text or "").strip()
+    name = clean_name(message.text or "")
     if not name or name.startswith("/"):
         await message.answer("Iltimos, ismni matn ko'rinishida yozing.")
         return
-    if len(name) > 40:
-        await message.answer("Ism juda uzun. Iltimos, 40 belgigacha yozing.")
+    if len(name) > MAX_NAME_CHARS or len(name.encode("utf-8")) > MAX_NAME_BYTES:
+        await message.answer("Ism juda uzun. Iltimos, 24 belgigacha qisqaroq yozing.")
         return
-    await state.update_data(name=name)
-    await state.set_state(None)
     data = await state.get_data()
-    await show_wishes(message, data)
+    await state.clear()
+    if "occ" not in data or "aud" not in data:
+        await message.answer(LOST, reply_markup=menu_kb())
+        return
+    await show_wishes(message, data["occ"], data["aud"], name)
 
 
-@dp.callback_query(F.data.startswith("wish:"))
-async def wish_handler(callback: CallbackQuery, state: FSMContext):
+@dp.callback_query(F.data.startswith("p|"))
+async def wish_handler(callback: CallbackQuery):
     await callback.answer()
-    data = await state.get_data()
-    if not has_data(data, "occ", "aud", "name"):
+    d = unpack(callback.data)
+    if not d:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    try:
-        idx = int(callback.data.split(":", 1)[1])
-        OCCASIONS[data["occ"]]["audiences"][data["aud"]]["wishes"][idx]
-    except (ValueError, IndexError):
-        return
-    await state.update_data(wish=idx)
-    data = await state.get_data()
-    template_id = random.choice(renderer.templates_for(data["occ"]))
-    await send_card(callback.message, state, data, template_id)
+    template_id = random.choice(renderer.templates_for(d["occ"]))
+    await send_card(callback.message, d, template_id)
 
 
-@dp.callback_query(F.data == "again")
-async def again_handler(callback: CallbackQuery, state: FSMContext):
+@dp.callback_query(F.data.startswith("g|"))
+async def again_handler(callback: CallbackQuery):
     await callback.answer()
-    data = await state.get_data()
-    if not has_data(data, "occ", "aud", "name", "wish"):
+    d = unpack(callback.data)
+    if not d:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    options = [t for t in renderer.templates_for(data["occ"]) if t != data.get("tpl")]
-    await send_card(callback.message, state, data, random.choice(options))
+    options = [t for t in renderer.templates_for(d["occ"]) if t != d["tpl"]]
+    await send_card(callback.message, d, random.choice(options))
 
 
-@dp.callback_query(F.data == "rewish")
-async def rewish_handler(callback: CallbackQuery, state: FSMContext):
+@dp.callback_query(F.data.startswith("w|"))
+async def rewish_handler(callback: CallbackQuery):
     await callback.answer()
-    data = await state.get_data()
-    if not has_data(data, "occ", "aud", "name"):
+    d = unpack(callback.data)
+    if not d:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    await show_wishes(callback.message, data)
+    await show_wishes(callback.message, d["occ"], d["aud"], d["name"])
 
 
-@dp.callback_query(F.data == "download")
-async def download_handler(callback: CallbackQuery, state: FSMContext):
+@dp.callback_query(F.data.startswith("d|"))
+async def download_handler(callback: CallbackQuery):
     await callback.answer("Fayl tayyorlanmoqda...")
-    data = await state.get_data()
-    if not has_data(data, "occ", "aud", "name", "wish", "tpl"):
+    d = unpack(callback.data)
+    if not d or not d["tpl"]:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
     try:
-        img = await build_card(data, data["tpl"])
+        img = await build_card(d, d["tpl"])
         await callback.message.answer_document(
             BufferedInputFile(img, filename="tabrik.jpg"),
             caption="Asl sifatdagi rasm. Uni saqlab, do'stlaringizga yuborishingiz mumkin. ✨",
