@@ -4,7 +4,7 @@ import os
 import random
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -17,6 +17,7 @@ from aiogram.types import (
 from aiohttp import web
 
 import renderer
+import stats
 from occasions import OCCASIONS
 
 # Token kodda yozilmaydi, serverning maxfiy sozlamasidan olinadi
@@ -25,6 +26,9 @@ if not TOKEN:
     raise RuntimeError("BOT_TOKEN topilmadi. Uni sozlamalarga kiriting.")
 
 dp = Dispatcher()
+
+# Statistikani ko'ra oladigan odam(lar) Telegram raqami (Render'da ADMIN_ID)
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_ID", "").replace(" ", "").split(",") if x.isdigit()}
 
 MAX_NAME_CHARS = 24
 MAX_NAME_BYTES = 48  # tugma ichiga sig'ishi uchun (Telegram chegarasi 64 bayt)
@@ -161,7 +165,7 @@ async def build_card(d, template_id):
     )
 
 
-async def send_card(target, d, template_id):
+async def send_card(target, d, template_id, user_id):
     """Tayyor rasmni yuboradi."""
     wait = await target.answer("Tabrik tayyorlanmoqda... ✨")
     try:
@@ -171,6 +175,7 @@ async def send_card(target, d, template_id):
             caption=OCCASIONS[d["occ"]]["closing"] + " ✨",
             reply_markup=result_kb(d, template_id),
         )
+        stats.record_card(user_id, d["occ"], template_id)
     except Exception:
         logging.exception("Rasm yasashda xato")
         await target.answer("Kechirasiz, rasm yasashda xatolik bo'ldi. Qayta urinib ko'ring.")
@@ -195,6 +200,24 @@ async def show_wishes(target, occ, aud, name):
 async def start_handler(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(WELCOME, reply_markup=menu_kb())
+    stats.record_user(message.from_user.id)
+
+
+@dp.message(Command("myid"))
+async def myid_handler(message: Message):
+    await message.answer("Sizning Telegram raqamingiz: %d" % message.from_user.id)
+
+
+@dp.message(Command("stats"))
+async def stats_handler(message: Message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    try:
+        text = await stats.report({k: o["button"] for k, o in OCCASIONS.items()})
+    except Exception:
+        logging.exception("Statistika o'qilmadi")
+        text = "Statistikani o'qib bo'lmadi. Render Logs ni tekshiring."
+    await message.answer(text)
 
 
 @dp.callback_query(F.data == "create")
@@ -255,7 +278,7 @@ async def wish_handler(callback: CallbackQuery):
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
     template_id = random.choice(renderer.templates_for(d["occ"]))
-    await send_card(callback.message, d, template_id)
+    await send_card(callback.message, d, template_id, callback.from_user.id)
 
 
 @dp.callback_query(F.data.startswith("g|"))
@@ -266,7 +289,7 @@ async def again_handler(callback: CallbackQuery):
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
     options = [t for t in renderer.templates_for(d["occ"]) if t != d["tpl"]]
-    await send_card(callback.message, d, random.choice(options))
+    await send_card(callback.message, d, random.choice(options), callback.from_user.id)
 
 
 @dp.callback_query(F.data.startswith("w|"))
@@ -292,6 +315,7 @@ async def download_handler(callback: CallbackQuery):
             BufferedInputFile(img, filename="tabrik.jpg"),
             caption="Asl sifatdagi rasm. Uni saqlab, do'stlaringizga yuborishingiz mumkin. ✨",
         )
+        stats.record_download(callback.from_user.id)
     except Exception:
         logging.exception("Faylni yuborishda xato")
         await callback.message.answer("Kechirasiz, faylni yuborib bo'lmadi. Qayta urinib ko'ring.")
