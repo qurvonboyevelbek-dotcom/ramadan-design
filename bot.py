@@ -17,7 +17,7 @@ from aiogram.types import (
 from aiohttp import web
 
 import renderer
-from texts import AUDIENCES
+from occasions import OCCASIONS
 
 # Token kodda yozilmaydi, serverning maxfiy sozlamasidan olinadi
 TOKEN = os.getenv("BOT_TOKEN")
@@ -39,10 +39,18 @@ def menu_kb():
     )
 
 
-def audience_kb():
+def occasion_kb():
+    rows = [
+        [InlineKeyboardButton(text=o["button"], callback_data="occ:" + key)]
+        for key, o in OCCASIONS.items()
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def audience_kb(occ):
     rows = [
         [InlineKeyboardButton(text=a["button"], callback_data="aud:" + key)]
-        for key, a in AUDIENCES.items()
+        for key, a in OCCASIONS[occ]["audiences"].items()
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -70,7 +78,7 @@ def result_kb():
 WELCOME = (
     "Assalomu alaykum! 🌙\n"
     "RAMADAN DESIGN botiga xush kelibsiz.\n\n"
-    "Bu yerda yaqinlaringiz uchun chiroyli, ismli Ramazon tabriklarini "
+    "Bu yerda yaqinlaringiz uchun chiroyli, ismli bayram tabriklarini "
     "bir necha soniyada tayyorlaysiz."
 )
 
@@ -78,10 +86,11 @@ LOST = "Ma'lumot topilmadi. Iltimos, tabrikni boshidan yarating."
 
 
 async def build_card(data, template_id):
-    aud = AUDIENCES[data["aud"]]
+    occ = OCCASIONS[data["occ"]]
+    aud = occ["audiences"][data["aud"]]
     wish = aud["wishes"][data["wish"]]
     return await asyncio.to_thread(
-        renderer.render_card, template_id, data["name"], aud["main"], wish
+        renderer.render_card, template_id, data["name"], aud["main"], wish, occ["closing"]
     )
 
 
@@ -91,8 +100,8 @@ async def send_card(target, state, data, template_id):
     try:
         img = await build_card(data, template_id)
         await target.answer_photo(
-            BufferedInputFile(img, filename="ramazon_tabrik.jpg"),
-            caption="Ramazon muborak! 🌙",
+            BufferedInputFile(img, filename="tabrik.jpg"),
+            caption=OCCASIONS[data["occ"]]["closing"] + " ✨",
             reply_markup=result_kb(),
         )
         await state.update_data(tpl=template_id)
@@ -107,7 +116,7 @@ async def send_card(target, state, data, template_id):
 
 
 async def show_wishes(target, data):
-    aud = AUDIENCES[data["aud"]]
+    aud = OCCASIONS[data["occ"]]["audiences"][data["aud"]]
     lines = ["Tabrik matnini tanlang:\n"]
     for i, w in enumerate(aud["wishes"]):
         lines.append(str(i + 1) + ") " + w + "\n")
@@ -130,19 +139,33 @@ async def start_handler(message: Message, state: FSMContext):
 async def create_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.clear()
-    await callback.message.answer("Tabrik kimga atalgan?", reply_markup=audience_kb())
+    await callback.message.answer("Qaysi bayram uchun tabrik tayyorlaymiz?", reply_markup=occasion_kb())
+
+
+@dp.callback_query(F.data.startswith("occ:"))
+async def occasion_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    key = callback.data.split(":", 1)[1]
+    if key not in OCCASIONS:
+        return
+    await state.clear()
+    await state.update_data(occ=key)
+    await callback.message.answer("Tabrik kimga atalgan?", reply_markup=audience_kb(key))
 
 
 @dp.callback_query(F.data.startswith("aud:"))
 async def audience_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    key = callback.data.split(":", 1)[1]
-    if key not in AUDIENCES:
+    data = await state.get_data()
+    if "occ" not in data:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    await state.clear()
+    key = callback.data.split(":", 1)[1]
+    if key not in OCCASIONS[data["occ"]]["audiences"]:
+        return
     await state.update_data(aud=key)
     await state.set_state(Form.waiting_name)
-    await callback.message.answer(AUDIENCES[key]["prompt"])
+    await callback.message.answer(OCCASIONS[data["occ"]]["audiences"][key]["prompt"])
 
 
 @dp.message(Form.waiting_name)
@@ -164,17 +187,17 @@ async def name_handler(message: Message, state: FSMContext):
 async def wish_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     data = await state.get_data()
-    if not has_data(data, "aud", "name"):
+    if not has_data(data, "occ", "aud", "name"):
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
     try:
         idx = int(callback.data.split(":", 1)[1])
-        AUDIENCES[data["aud"]]["wishes"][idx]
+        OCCASIONS[data["occ"]]["audiences"][data["aud"]]["wishes"][idx]
     except (ValueError, IndexError):
         return
     await state.update_data(wish=idx)
     data = await state.get_data()
-    template_id = random.choice(list(renderer.TEMPLATES))
+    template_id = random.choice(renderer.templates_for(data["occ"]))
     await send_card(callback.message, state, data, template_id)
 
 
@@ -182,10 +205,10 @@ async def wish_handler(callback: CallbackQuery, state: FSMContext):
 async def again_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     data = await state.get_data()
-    if not has_data(data, "aud", "name", "wish"):
+    if not has_data(data, "occ", "aud", "name", "wish"):
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    options = [t for t in renderer.TEMPLATES if t != data.get("tpl")]
+    options = [t for t in renderer.templates_for(data["occ"]) if t != data.get("tpl")]
     await send_card(callback.message, state, data, random.choice(options))
 
 
@@ -193,7 +216,7 @@ async def again_handler(callback: CallbackQuery, state: FSMContext):
 async def rewish_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     data = await state.get_data()
-    if not has_data(data, "aud", "name"):
+    if not has_data(data, "occ", "aud", "name"):
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
     await show_wishes(callback.message, data)
@@ -203,14 +226,14 @@ async def rewish_handler(callback: CallbackQuery, state: FSMContext):
 async def download_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer("Fayl tayyorlanmoqda...")
     data = await state.get_data()
-    if not has_data(data, "aud", "name", "wish", "tpl"):
+    if not has_data(data, "occ", "aud", "name", "wish", "tpl"):
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
     try:
         img = await build_card(data, data["tpl"])
         await callback.message.answer_document(
-            BufferedInputFile(img, filename="ramazon_tabrik.jpg"),
-            caption="Asl sifatdagi rasm. Uni saqlab, do'stlaringizga yuborishingiz mumkin. 🌙",
+            BufferedInputFile(img, filename="tabrik.jpg"),
+            caption="Asl sifatdagi rasm. Uni saqlab, do'stlaringizga yuborishingiz mumkin. ✨",
         )
     except Exception:
         logging.exception("Faylni yuborishda xato")
