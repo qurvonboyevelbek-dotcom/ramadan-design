@@ -153,10 +153,13 @@ def _scan_auto():
     if _AUTO_DONE:
         return
     _AUTO_DONE.append(1)
-    for occ in ("ramadan", "newyear"):
-        folder = os.path.join(BASE, occ + "_more")
+    for dirname in sorted(os.listdir(BASE)):
+        if not dirname.endswith("_more"):
+            continue
+        folder = os.path.join(BASE, dirname)
         if not os.path.isdir(folder):
             continue
+        occ = dirname[:-5]
         n = 0
         for fn in sorted(os.listdir(folder)):
             if fn.lower().endswith((".jpg", ".jpeg", ".png")):
@@ -435,7 +438,10 @@ def render_card(template_id, name, main_text, wish_text, closing="Ramazon mubora
     f_wish = font(FONT_REG, 50 * s)
     wish_lines = wrap(probe, wish_text, f_wish, max_w)
 
-    f_close = font(FONT_ITALIC, 96 * s)
+    size_close = 96 * s
+    while size_close > 40 and text_width(closing, font(FONT_ITALIC, size_close)) > max_w:
+        size_close -= 4
+    f_close = font(FONT_ITALIC, size_close)
 
     theme = DARK
     if auto:
