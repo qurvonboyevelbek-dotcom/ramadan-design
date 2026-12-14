@@ -2,7 +2,7 @@
 import io
 import os
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 FONT_BOLD = os.path.join(BASE, "Cardo-Bold.ttf")
@@ -171,7 +171,7 @@ def _scan_auto():
 _AUTO_DONE = []
 
 
-def find_layout(bg, block_h):
+def find_layout(bg, block_h, min_frac=0.10):
     """Rasmda matn uchun eng bo'sh joyni topadi va mavzuni (och/to'q) aniqlaydi."""
     w, h = bg.size
     gray = bg.convert("L").resize((108, 192))
@@ -188,7 +188,7 @@ def find_layout(bg, block_h):
         row_lum.append(lm)
     rows = max(int(block_h / h * 192), 1)
     best, best_cost = None, None
-    top_lim, bot_lim = int(192 * 0.10), int(192 * 0.90) - rows
+    top_lim, bot_lim = int(192 * max(0.10, min_frac)), int(192 * 0.90) - rows
     for y in range(top_lim, max(bot_lim, top_lim + 1)):
         cost = sum(row_busy[y:y + rows]) / rows
         cost += abs((y + rows / 2) / 192 - 0.36) * 8  # markazga yaqinroq bo'lsin
@@ -425,19 +425,55 @@ def divider(canvas, center_x, y, width=360, color=GOLD_BOTTOM):
         d.polygon([(center_x + dx, y - s), (center_x + dx + s, y), (center_x + dx, y + s), (center_x + dx - s, y)], fill=gold)
 
 
-def render_card(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story"):
+PHOTO_D = 440        # doira diametri
+PHOTO_CY = 390       # doira markazi (balandlik bo'yicha)
+PHOTO_TEXT_Y = 0.35  # rasm bor bo'lsa matn shu joydan pastda boshlanadi
+
+
+def paste_photo(canvas, photo_bytes, cx, cy, d=PHOTO_D):
+    """Foydalanuvchi rasmini oltin ramkali doira qilib joylaydi."""
+    ph = Image.open(io.BytesIO(photo_bytes))
+    ph = ImageOps.exif_transpose(ph).convert("RGB")
+    side = min(ph.size)
+    left = (ph.width - side) // 2
+    top = max(0, min(ph.height - side, (ph.height - side) // 3))  # yuz odatda yuqoriroqda
+    ph = ph.crop((left, top, left + side, top + side)).resize((d, d), Image.LANCZOS)
+    ring = 12
+    big = d + 2 * ring
+    k = 3  # silliq chekka uchun
+    # yumshoq soya
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).ellipse((cx - big // 2 - 6, cy - big // 2 + 6, cx + big // 2 + 6, cy + big // 2 + 18),
+                                   fill=(0, 0, 0, 150))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(18))
+    canvas.alpha_composite(shadow)
+    # oltin halqa
+    gold = gold_gradient((big, big)).convert("RGBA")
+    mask = Image.new("L", (big * k, big * k), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, big * k - 1, big * k - 1), fill=255)
+    gold.putalpha(mask.resize((big, big), Image.LANCZOS))
+    canvas.alpha_composite(gold, (cx - big // 2, cy - big // 2))
+    # rasm
+    m2 = Image.new("L", (d * k, d * k), 0)
+    ImageDraw.Draw(m2).ellipse((0, 0, d * k - 1, d * k - 1), fill=255)
+    ph = ph.convert("RGBA")
+    ph.putalpha(m2.resize((d, d), Image.LANCZOS))
+    canvas.alpha_composite(ph, (cx - d // 2, cy - d // 2))
+
+
+def render_card(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story", photo=None):
     """Tayyor tabrik rasmini JPEG baytlari sifatida qaytaradi."""
-    img = render_image(template_id, name, main_text, wish_text, closing, size_key)
+    img = render_image(template_id, name, main_text, wish_text, closing, size_key, photo)
     out = io.BytesIO()
     img.save(out, "JPEG", quality=92)
     return out.getvalue()
 
 
-def render_image(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story"):
+def render_image(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story", photo=None):
     """Tayyor tabrik rasmini Pillow rasmi (RGB) sifatida qaytaradi."""
     _scan_auto()
     tpl = TEMPLATES[template_id]
-    auto = tpl.get("auto", False)
+    auto = tpl.get("auto", False) or photo is not None
     s = 0.85 if auto else tpl["scale"]
     size = SIZES[size_key]
     w, h = size
@@ -477,7 +513,7 @@ def render_image(template_id, name, main_text, wish_text, closing="Ramazon mubor
         # matn bloki balandligi
         block_h = (len(name_lines) * int(size_name * 1.15) + 20 * s + len(main_lines) * 80 * s
                    + 28 * s + 52 * s + len(wish_lines) * 64 * s + 34 * s + 100 * s)
-        ty, lum = find_layout(bg, block_h)
+        ty, lum = find_layout(bg, block_h, PHOTO_TEXT_Y if photo is not None else 0.10)
         y = int(h * ty)
         if lum > 165:
             theme = LIGHT
@@ -488,6 +524,8 @@ def render_image(template_id, name, main_text, wish_text, closing="Ramazon mubor
         darken_band(bg, h * tpl["dark_cy"], h * tpl["dark_h"], tpl["dark"])
         y = int(h * tpl["y"])
 
+    if photo is not None:
+        paste_photo(bg, photo, cx, PHOTO_CY)
     y = draw_text_block(bg, name_lines, f_name, cx, y, int(size_name * 1.15), gold=True, theme=theme)
     y += 20 * s
     y = draw_text_block(bg, main_lines, f_main, cx, y, 80 * s, theme=theme)
