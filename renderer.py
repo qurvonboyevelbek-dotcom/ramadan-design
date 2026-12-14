@@ -328,36 +328,57 @@ def darken_band(canvas, cy, half, alpha):
     if alpha <= 0:
         return
     w, h = canvas.size
-    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    top = max(int(cy - half), 0)
+    bottom = min(int(cy - half) + int(half * 2), h)
+    if bottom <= top:
+        return
+    layer = Image.new("RGBA", (w, bottom - top), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    top = int(cy - half)
     span = int(half * 2)
+    start = int(cy - half)
     for i in range(span):
-        a = int(alpha * (1 - abs(i - span / 2) / (span / 2)))
-        d.line([(0, top + i), (w, top + i)], fill=(0, 0, 8, max(a, 0)))
-    canvas.alpha_composite(layer)
+        yy = start + i - top
+        if 0 <= yy < layer.height:
+            a = int(alpha * (1 - abs(i - span / 2) / (span / 2)))
+            d.line([(0, yy), (w, yy)], fill=(0, 0, 8, max(a, 0)))
+    canvas.alpha_composite(layer, dest=(0, top))
 
 
 def _draw_segment(canvas, seg, fnt, x, y, gold, theme):
-    """Bitta oddiy matn bo'lagini chizadi (soya va oltin gradient bilan)."""
+    """Bitta oddiy matn bo'lagini chizadi (soya va oltin gradient bilan).
+    Faqat matn atrofidagi kichik joy bilan ishlaydi, shuning uchun tez."""
     if not seg.strip():
         return
+    if not (gold or theme["shadow"]):
+        ImageDraw.Draw(canvas).text((x, y), seg, font=fnt, fill=theme["text"] + (255,))
+        return
+    bbox = fnt.getbbox(seg)
+    pad = 44
+    lx = int(x + bbox[0]) - pad
+    ly = int(y + bbox[1]) - pad
+    lw = int(bbox[2] - bbox[0]) + 2 * pad + 8
+    lh = int(bbox[3] - bbox[1]) + 2 * pad + 12
+    lx0, ly0 = max(lx, 0), max(ly, 0)
+    lx1, ly1 = min(lx + lw, canvas.width), min(ly + lh, canvas.height)
+    if lx1 <= lx0 or ly1 <= ly0:
+        return
+    ox, oy = x - lx0, y - ly0  # matn boshi kichik rasm ichida
+    size = (lx1 - lx0, ly1 - ly0)
     if theme["shadow"]:
-        shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        ImageDraw.Draw(shadow).text((x, y + 4), seg, font=fnt, fill=(0, 0, 0, theme["shadow"]))
+        shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+        ImageDraw.Draw(shadow).text((ox, oy + 4), seg, font=fnt, fill=(0, 0, 0, theme["shadow"]))
         shadow = shadow.filter(ImageFilter.GaussianBlur(10))
-        canvas.alpha_composite(shadow)
+        canvas.alpha_composite(shadow, dest=(lx0, ly0))
     if gold:
-        mask = Image.new("L", canvas.size, 0)
-        ImageDraw.Draw(mask).text((x, y), seg, font=fnt, fill=255)
-        bbox = fnt.getbbox(seg)
-        top = int(y + bbox[1])
+        mask = Image.new("L", size, 0)
+        ImageDraw.Draw(mask).text((ox, oy), seg, font=fnt, fill=255)
+        top = int(y + bbox[1]) - ly0
         height = int(bbox[3] - bbox[1]) + 6
-        grad = gold_gradient((canvas.width, max(height, 1)), theme["gold_top"], theme["gold_bottom"])
-        layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        grad = gold_gradient((size[0], max(height, 1)), theme["gold_top"], theme["gold_bottom"])
+        layer = Image.new("RGBA", size, (0, 0, 0, 0))
         layer.paste(grad, (0, top))
         layer.putalpha(mask)
-        canvas.alpha_composite(layer)
+        canvas.alpha_composite(layer, dest=(lx0, ly0))
     else:
         ImageDraw.Draw(canvas).text((x, y), seg, font=fnt, fill=theme["text"] + (255,))
 
@@ -391,7 +412,7 @@ def draw_text_block(canvas, lines, fnt, center_x, y, line_gap, gold=False, theme
 
 
 def divider(canvas, center_x, y, width=360, color=GOLD_BOTTOM):
-    """Chiziq va o'rtasida romb shaklidagi bezak."""
+    """Oltin chiziq va o'rtasida romb shaklidagi bezak."""
     d = ImageDraw.Draw(canvas)
     gold = tuple(color) + (255,)
     gap = 26
@@ -406,6 +427,14 @@ def divider(canvas, center_x, y, width=360, color=GOLD_BOTTOM):
 
 def render_card(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story"):
     """Tayyor tabrik rasmini JPEG baytlari sifatida qaytaradi."""
+    img = render_image(template_id, name, main_text, wish_text, closing, size_key)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=92)
+    return out.getvalue()
+
+
+def render_image(template_id, name, main_text, wish_text, closing="Ramazon muborak!", size_key="story"):
+    """Tayyor tabrik rasmini Pillow rasmi (RGB) sifatida qaytaradi."""
     _scan_auto()
     tpl = TEMPLATES[template_id]
     auto = tpl.get("auto", False)
@@ -469,6 +498,4 @@ def render_card(template_id, name, main_text, wish_text, closing="Ramazon mubora
     y += 34 * s
     draw_text_block(bg, [closing], f_close, cx, y, 100 * s, gold=True, theme=theme)
 
-    out = io.BytesIO()
-    bg.convert("RGB").save(out, "JPEG", quality=92)
-    return out.getvalue()
+    return bg.convert("RGB")
