@@ -124,12 +124,18 @@ def audience_kb(occ):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def wishes_kb(occ, aud, name):
+def wishes_kb(occ, aud, name=None, tpl=None):
+    """Matn tugmalari. Ism bo'lmasa: dizayn tanlashga o'tadi; ism bo'lsa: shu dizaynda yangi matn."""
     count = len(OCCASIONS[occ]["audiences"][aud]["wishes"])
-    row = [
-        InlineKeyboardButton(text=str(i + 1), callback_data=pack("p", occ, aud, i, None, name))
-        for i in range(count)
-    ]
+    o = list(OCCASIONS).index(occ)
+    a = list(OCCASIONS[occ]["audiences"]).index(aud)
+    row = []
+    for i in range(count):
+        if name:
+            data = pack("x", occ, aud, i, tpl, name)
+        else:
+            data = "p|%d%d%d" % (o, a, i)
+        row.append(InlineKeyboardButton(text=str(i + 1), callback_data=data))
     return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
@@ -173,57 +179,113 @@ async def build_card(d, template_id):
 
 
 PREVIEW_COUNT = 8
+PREVIEW_BYTES = {}   # (bayram, shablon, raqam) -> kichik rasm
+FILE_IDS = {}        # Telegram'ga bir marta yuborilgach, qayta yuklamaslik uchun
+_LOCKS = {}
 
 
-def make_previews(d, tpls):
-    """Tanlash uchun kichik, raqamli ko'rinishlarni yasaydi."""
-    out = []
-    for n, t in enumerate(tpls, 1):
-        data = build_card_sync(d, t)
-        im = Image.open(io.BytesIO(data)).convert("RGB").resize((540, 960), Image.LANCZOS)
-        draw = ImageDraw.Draw(im)
-        r = 34
-        draw.ellipse((16, 16, 16 + 2 * r, 16 + 2 * r), fill=(20, 20, 20), outline=(230, 190, 90), width=4)
-        fnt = ImageFont.load_default(size=44)
-        draw.text((16 + r, 16 + r), str(n), fill=(255, 255, 255), font=fnt, anchor="mm")
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=80)
-        out.append(buf.getvalue())
-    return out
+def parse_ids(ids):
+    """"oaw" raqamlarini (bayram, kim uchun, matn) ga aylantiradi."""
+    occ = list(OCCASIONS)[int(ids[0])]
+    aud = list(OCCASIONS[occ]["audiences"])[int(ids[1])]
+    wish = int(ids[2])
+    OCCASIONS[occ]["audiences"][aud]["wishes"][wish]
+    return occ, aud, wish
 
 
-def choices_kb(d, tpls):
-    def cb(act, tpl):
-        return pack(act, d["occ"], d["aud"], d["wish"], tpl, d["name"])
+def ids_of(occ, aud, wish):
+    return "%d%d%d" % (list(OCCASIONS).index(occ), list(OCCASIONS[occ]["audiences"]).index(aud), wish)
 
-    nums = [InlineKeyboardButton(text=str(i + 1), callback_data=cb("v", t)) for i, t in enumerate(tpls)]
+
+def page_templates(occ, page):
+    tpls = renderer.templates_for(occ)
+    pages = max(1, -(-len(tpls) // PREVIEW_COUNT))
+    page %= pages
+    return page, pages, tpls[page * PREVIEW_COUNT:(page + 1) * PREVIEW_COUNT]
+
+
+def make_preview(occ, tpl, n):
+    """Bitta namuna: ism o'rnida "Ismingiz", burchakda raqam."""
+    o = OCCASIONS[occ]
+    aud = o["audiences"].get("all") or next(iter(o["audiences"].values()))
+    im = renderer.render_image(tpl, "Ismingiz", aud["main"], aud["wishes"][0], o["closing"])
+    im = im.resize((540, 960), Image.LANCZOS)
+    draw = ImageDraw.Draw(im)
+    r = 34
+    draw.ellipse((16, 16, 16 + 2 * r, 16 + 2 * r), fill=(20, 20, 20), outline=(230, 190, 90), width=4)
+    fnt = ImageFont.load_default(size=44)
+    draw.text((16 + r, 16 + r), str(n), fill=(255, 255, 255), font=fnt, anchor="mm")
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=80)
+    return buf.getvalue()
+
+
+async def ensure_previews(occ, chunk):
+    """Hali tayyor bo'lmagan namunalarni yasaydi (bir vaqtda bir marta)."""
+    lock = _LOCKS.setdefault(occ, asyncio.Lock())
+    async with lock:
+        for n, t in enumerate(chunk, 1):
+            key = (occ, t, n)
+            if key not in PREVIEW_BYTES and key not in FILE_IDS:
+                PREVIEW_BYTES[key] = await asyncio.to_thread(make_preview, occ, t, n)
+
+
+async def warmup():
+    """Bot yonganda birinchi sahifadagi namunalarni oldindan tayyorlab qo'yadi."""
+    await asyncio.sleep(15)
+    for occ in OCCASIONS:
+        try:
+            _, _, chunk = page_templates(occ, 0)
+            await ensure_previews(occ, chunk)
+        except Exception:
+            logging.exception("Namunalarni oldindan tayyorlashda xato")
+        await asyncio.sleep(2)
+
+
+def designs_kb(occ, aud, wish, page, pages, chunk):
+    ids = ids_of(occ, aud, wish)
+    nums = [
+        InlineKeyboardButton(text=str(i + 1), callback_data="c|%s|%s" % (ids, tpl_code(t)))
+        for i, t in enumerate(chunk)
+    ]
     rows = [nums[i:i + 4] for i in range(0, len(nums), 4)]
-    rows.append([InlineKeyboardButton(text="🔄 Boshqa variantlar", callback_data=cb("m", None))])
+    if pages > 1:
+        rows.append([InlineKeyboardButton(text="🔄 Boshqa dizaynlar", callback_data="s|%s|%d" % (ids, page + 1))])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def show_choices(target, d, exclude=None):
-    """8 ta dizaynni ko'rsatadi, foydalanuvchi o'zi tanlaydi."""
-    wait = await target.answer("Dizaynlar tayyorlanmoqda... ✨ (bir necha soniya)")
+async def show_designs(target, occ, aud, wish, page=0):
+    """8 ta dizaynni albom qilib ko'rsatadi, foydalanuvchi raqam bilan tanlaydi."""
+    page, pages, chunk = page_templates(occ, page)
+    wait = None
+    if any((occ, t, n) not in FILE_IDS and (occ, t, n) not in PREVIEW_BYTES for n, t in enumerate(chunk, 1)):
+        wait = await target.answer("Dizaynlar tayyorlanmoqda... ✨")
     try:
-        pool = [t for t in renderer.templates_for(d["occ"]) if t != exclude]
-        tpls = random.sample(pool, min(PREVIEW_COUNT, len(pool)))
-        previews = await asyncio.to_thread(make_previews, d, tpls)
-        await target.answer_media_group(
-            [
-                InputMediaPhoto(media=BufferedInputFile(p, filename="v%d.jpg" % i))
-                for i, p in enumerate(previews, 1)
-            ]
+        await ensure_previews(occ, chunk)
+        keys = [(occ, t, n) for n, t in enumerate(chunk, 1)]
+        media = []
+        for key in keys:
+            src = FILE_IDS.get(key) or BufferedInputFile(PREVIEW_BYTES[key], filename="d%d.jpg" % key[2])
+            media.append(InputMediaPhoto(media=src))
+        sent = await target.answer_media_group(media)
+        for key, m in zip(keys, sent):
+            try:
+                FILE_IDS[key] = m.photo[-1].file_id
+                PREVIEW_BYTES.pop(key, None)
+            except Exception:
+                pass
+        await target.answer(
+            "Yoqqan dizayn raqamini tanlang 👇", reply_markup=designs_kb(occ, aud, wish, page, pages, chunk)
         )
-        await target.answer("Yoqqan dizayn raqamini tanlang 👇", reply_markup=choices_kb(d, tpls))
     except Exception:
-        logging.exception("Variantlarni yasashda xato")
-        await target.answer("Kechirasiz, dizaynlarni tayyorlab bo'lmadi. Qayta urinib ko'ring.")
+        logging.exception("Dizaynlarni ko'rsatishda xato")
+        await target.answer("Kechirasiz, dizaynlarni ko'rsatib bo'lmadi. Qayta urinib ko'ring.")
     finally:
-        try:
-            await wait.delete()
-        except Exception:
-            pass
+        if wait:
+            try:
+                await wait.delete()
+            except Exception:
+                pass
 
 
 async def send_card(target, d, template_id, user_id):
@@ -247,12 +309,12 @@ async def send_card(target, d, template_id, user_id):
             pass
 
 
-async def show_wishes(target, occ, aud, name):
+async def show_wishes(target, occ, aud, name=None, tpl=None):
     a = OCCASIONS[occ]["audiences"][aud]
     lines = ["Tabrik matnini tanlang:\n"]
     for i, w in enumerate(a["wishes"]):
         lines.append(str(i + 1) + ") " + w + "\n")
-    await target.answer("\n".join(lines), reply_markup=wishes_kb(occ, aud, name))
+    await target.answer("\n".join(lines), reply_markup=wishes_kb(occ, aud, name, tpl))
 
 
 # ---------- Buyruqlar va tugmalar ----------
@@ -404,7 +466,58 @@ async def audience_handler(callback: CallbackQuery, state: FSMContext):
     except (ValueError, IndexError):
         return
     await state.clear()
-    await state.update_data(occ=occ, aud=aud)
+    await show_wishes(callback.message, occ, aud)
+
+
+@dp.callback_query(F.data.startswith("p|"))
+async def wish_handler(callback: CallbackQuery):
+    await callback.answer()
+    parts = callback.data.split("|", 3)
+    if len(parts) == 4:
+        # eski tugma (ism bilan): oldingidek tasodifiy dizaynda yasaydi
+        d = unpack(callback.data)
+        if not d:
+            await callback.message.answer(LOST, reply_markup=menu_kb())
+            return
+        tpl = random.choice(renderer.templates_for(d["occ"]))
+        await send_card(callback.message, d, tpl, callback.from_user.id)
+        return
+    try:
+        occ, aud, wish = parse_ids(parts[1])
+    except (ValueError, IndexError, KeyError):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await show_designs(callback.message, occ, aud, wish, 0)
+
+
+@dp.callback_query(F.data.startswith("s|"))
+async def page_handler(callback: CallbackQuery):
+    await callback.answer()
+    try:
+        _, ids, page = callback.data.split("|", 2)
+        occ, aud, wish = parse_ids(ids)
+        page = int(page)
+    except (ValueError, IndexError, KeyError):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await show_designs(callback.message, occ, aud, wish, page)
+
+
+@dp.callback_query(F.data.startswith("c|"))
+async def design_pick_handler(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    try:
+        _, ids, code = callback.data.split("|", 2)
+        occ, aud, wish = parse_ids(ids)
+        renderer.templates_for(occ)
+        tpl = tpl_decode(code)
+        if tpl not in renderer.TEMPLATES:
+            raise KeyError(tpl)
+    except (ValueError, IndexError, KeyError):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await state.clear()
+    await state.update_data(occ=occ, aud=aud, wish=wish, tpl=tpl)
     await state.set_state(Form.waiting_name)
     await callback.message.answer(OCCASIONS[occ]["audiences"][aud]["prompt"])
 
@@ -420,60 +533,44 @@ async def name_handler(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     await state.clear()
-    if "occ" not in data or "aud" not in data:
+    if not all(k in data for k in ("occ", "aud", "wish", "tpl")):
         await message.answer(LOST, reply_markup=menu_kb())
         return
-    await show_wishes(message, data["occ"], data["aud"], name)
-
-
-@dp.callback_query(F.data.startswith("p|"))
-async def wish_handler(callback: CallbackQuery):
-    await callback.answer()
-    d = unpack(callback.data)
-    if not d:
-        await callback.message.answer(LOST, reply_markup=menu_kb())
-        return
-    await show_choices(callback.message, d)
+    d = {"occ": data["occ"], "aud": data["aud"], "wish": data["wish"], "name": name, "tpl": data["tpl"]}
+    await send_card(message, d, data["tpl"], message.from_user.id)
 
 
 @dp.callback_query(F.data.startswith("g|"))
 async def again_handler(callback: CallbackQuery):
+    """Shu ism va matn bilan boshqa tasodifiy dizayn."""
     await callback.answer()
     d = unpack(callback.data)
     if not d:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    await show_choices(callback.message, d, exclude=d["tpl"])
+    options = [t for t in renderer.templates_for(d["occ"]) if t != d["tpl"]]
+    await send_card(callback.message, d, random.choice(options), callback.from_user.id)
 
 
-@dp.callback_query(F.data.startswith("m|"))
-async def more_handler(callback: CallbackQuery):
+@dp.callback_query(F.data.startswith("w|"))
+async def rewish_handler(callback: CallbackQuery):
+    """Shu ism va dizaynda boshqa matn tanlash."""
     await callback.answer()
     d = unpack(callback.data)
     if not d:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    await show_choices(callback.message, d)
+    await show_wishes(callback.message, d["occ"], d["aud"], d["name"], d["tpl"])
 
 
-@dp.callback_query(F.data.startswith("v|"))
-async def pick_handler(callback: CallbackQuery):
+@dp.callback_query(F.data.startswith("x|"))
+async def newwish_handler(callback: CallbackQuery):
     await callback.answer()
     d = unpack(callback.data)
     if not d or not d["tpl"]:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
     await send_card(callback.message, d, d["tpl"], callback.from_user.id)
-
-
-@dp.callback_query(F.data.startswith("w|"))
-async def rewish_handler(callback: CallbackQuery):
-    await callback.answer()
-    d = unpack(callback.data)
-    if not d:
-        await callback.message.answer(LOST, reply_markup=menu_kb())
-        return
-    await show_wishes(callback.message, d["occ"], d["aud"], d["name"])
 
 
 @dp.callback_query(F.data.startswith("d|"))
@@ -519,6 +616,9 @@ async def run_web_server():
 async def main():
     await run_web_server()
     bot = Bot(token=TOKEN)
+    task = asyncio.create_task(warmup())
+    BG_TASKS.add(task)
+    task.add_done_callback(BG_TASKS.discard)
     await dp.start_polling(bot)
 
 
