@@ -1,4 +1,5 @@
 import asyncio
+import io
 import logging
 import os
 import random
@@ -12,10 +13,12 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputMediaPhoto,
     Message,
 )
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiohttp import web
+from PIL import Image, ImageDraw, ImageFont
 
 import renderer
 import stats
@@ -158,13 +161,69 @@ WELCOME = (
 LOST = "Ma'lumot topilmadi. Iltimos, tabrikni boshidan yarating."
 
 
-async def build_card(d, template_id):
+def build_card_sync(d, template_id):
     occ = OCCASIONS[d["occ"]]
     aud = occ["audiences"][d["aud"]]
     wish = aud["wishes"][d["wish"]]
-    return await asyncio.to_thread(
-        renderer.render_card, template_id, d["name"], aud["main"], wish, occ["closing"]
-    )
+    return renderer.render_card(template_id, d["name"], aud["main"], wish, occ["closing"])
+
+
+async def build_card(d, template_id):
+    return await asyncio.to_thread(build_card_sync, d, template_id)
+
+
+PREVIEW_COUNT = 8
+
+
+def make_previews(d, tpls):
+    """Tanlash uchun kichik, raqamli ko'rinishlarni yasaydi."""
+    out = []
+    for n, t in enumerate(tpls, 1):
+        data = build_card_sync(d, t)
+        im = Image.open(io.BytesIO(data)).convert("RGB").resize((540, 960), Image.LANCZOS)
+        draw = ImageDraw.Draw(im)
+        r = 34
+        draw.ellipse((16, 16, 16 + 2 * r, 16 + 2 * r), fill=(20, 20, 20), outline=(230, 190, 90), width=4)
+        fnt = ImageFont.load_default(size=44)
+        draw.text((16 + r, 16 + r), str(n), fill=(255, 255, 255), font=fnt, anchor="mm")
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=80)
+        out.append(buf.getvalue())
+    return out
+
+
+def choices_kb(d, tpls):
+    def cb(act, tpl):
+        return pack(act, d["occ"], d["aud"], d["wish"], tpl, d["name"])
+
+    nums = [InlineKeyboardButton(text=str(i + 1), callback_data=cb("v", t)) for i, t in enumerate(tpls)]
+    rows = [nums[i:i + 4] for i in range(0, len(nums), 4)]
+    rows.append([InlineKeyboardButton(text="🔄 Boshqa variantlar", callback_data=cb("m", None))])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def show_choices(target, d, exclude=None):
+    """8 ta dizaynni ko'rsatadi, foydalanuvchi o'zi tanlaydi."""
+    wait = await target.answer("Dizaynlar tayyorlanmoqda... ✨ (bir necha soniya)")
+    try:
+        pool = [t for t in renderer.templates_for(d["occ"]) if t != exclude]
+        tpls = random.sample(pool, min(PREVIEW_COUNT, len(pool)))
+        previews = await asyncio.to_thread(make_previews, d, tpls)
+        await target.answer_media_group(
+            [
+                InputMediaPhoto(media=BufferedInputFile(p, filename="v%d.jpg" % i))
+                for i, p in enumerate(previews, 1)
+            ]
+        )
+        await target.answer("Yoqqan dizayn raqamini tanlang 👇", reply_markup=choices_kb(d, tpls))
+    except Exception:
+        logging.exception("Variantlarni yasashda xato")
+        await target.answer("Kechirasiz, dizaynlarni tayyorlab bo'lmadi. Qayta urinib ko'ring.")
+    finally:
+        try:
+            await wait.delete()
+        except Exception:
+            pass
 
 
 async def send_card(target, d, template_id, user_id):
@@ -374,8 +433,7 @@ async def wish_handler(callback: CallbackQuery):
     if not d:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    template_id = random.choice(renderer.templates_for(d["occ"]))
-    await send_card(callback.message, d, template_id, callback.from_user.id)
+    await show_choices(callback.message, d)
 
 
 @dp.callback_query(F.data.startswith("g|"))
@@ -385,8 +443,27 @@ async def again_handler(callback: CallbackQuery):
     if not d:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
-    options = [t for t in renderer.templates_for(d["occ"]) if t != d["tpl"]]
-    await send_card(callback.message, d, random.choice(options), callback.from_user.id)
+    await show_choices(callback.message, d, exclude=d["tpl"])
+
+
+@dp.callback_query(F.data.startswith("m|"))
+async def more_handler(callback: CallbackQuery):
+    await callback.answer()
+    d = unpack(callback.data)
+    if not d:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await show_choices(callback.message, d)
+
+
+@dp.callback_query(F.data.startswith("v|"))
+async def pick_handler(callback: CallbackQuery):
+    await callback.answer()
+    d = unpack(callback.data)
+    if not d or not d["tpl"]:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await send_card(callback.message, d, d["tpl"], callback.from_user.id)
 
 
 @dp.callback_query(F.data.startswith("w|"))
