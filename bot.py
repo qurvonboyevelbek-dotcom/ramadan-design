@@ -80,6 +80,7 @@ MAX_NAME_BYTES = 48  # tugma ichiga sig'ishi uchun (Telegram chegarasi 64 bayt)
 
 class Form(StatesGroup):
     waiting_name = State()
+    waiting_photo = State()
 
 
 # ---------- Ma'lumotni tugma ichiga yozish va o'qish ----------
@@ -149,7 +150,7 @@ def menu_kb():
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="🌙 Tabrik yaratish", callback_data="create")],
-            [InlineKeyboardButton(text="🎁 Premium dizaynlarni ochish", callback_data="inv")],
+            [InlineKeyboardButton(text="🎁 Rasmli tabrikni ochish", callback_data="inv")],
         ]
     )
 
@@ -197,8 +198,8 @@ def result_kb(d, tpl):
                 InlineKeyboardButton(text="✍️ Boshqa matn", callback_data=cb("w")),
             ],
             [InlineKeyboardButton(text="📥 Asl sifatda yuklash", callback_data=cb("d"))],
+            [InlineKeyboardButton(text="📸 Rasmli tabrik ⭐", callback_data=cb("f"))],
             [InlineKeyboardButton(text="✨ Yangi tabrik", callback_data="create")],
-            [InlineKeyboardButton(text="🎁 Premium dizaynlarni ochish", callback_data="inv")],
         ]
     )
 
@@ -215,15 +216,15 @@ WELCOME = (
 LOST = "Ma'lumot topilmadi. Iltimos, tabrikni boshidan yarating."
 
 
-def build_card_sync(d, template_id):
+def build_card_sync(d, template_id, photo=None):
     occ = OCCASIONS[d["occ"]]
     aud = occ["audiences"][d["aud"]]
     wish = aud["wishes"][d["wish"]]
-    return renderer.render_card(template_id, d["name"], aud["main"], wish, occ["closing"])
+    return renderer.render_card(template_id, d["name"], aud["main"], wish, occ["closing"], photo=photo)
 
 
-async def build_card(d, template_id):
-    return await asyncio.to_thread(build_card_sync, d, template_id)
+async def build_card(d, template_id, photo=None):
+    return await asyncio.to_thread(build_card_sync, d, template_id, photo)
 
 
 PREVIEW_COUNT = 8
@@ -378,11 +379,11 @@ async def show_invite(target, bot, uid):
     except Exception:
         count = 0
     if count >= REF_GOAL:
-        status = "✅ Premium dizaynlar sizga ochiq! Taklif qilganlar: %d" % count
+        status = "✅ Rasmli tabrik sizga ochiq! Taklif qilganlar: %d" % count
     else:
         status = "Taklif qilganlar: %d/%d" % (count, REF_GOAL)
     text = (
-        "🎁 %d ta do'stingizni taklif qiling, ⭐ premium dizaynlar ochiladi!\n\n"
+        "🎁 %d ta do'stingizni taklif qiling, ⭐ rasmli tabrik (o'z rasmingiz bilan) ochiladi!\n\n"
         "%s\n\n"
         "Sizning havolangiz:\n%s\n\n"
         "Do'stingiz shu havola orqali botga birinchi marta kirsa, hisobingizga qo'shiladi."
@@ -397,15 +398,21 @@ async def show_invite(target, bot, uid):
     )
 
 
-async def send_card(target, d, template_id, user_id):
+async def send_card(target, d, template_id, user_id, photo=None):
     """Tayyor rasmni yuboradi."""
     wait = await target.answer("Tabrik tayyorlanmoqda... ✨")
     try:
-        img = await build_card(d, template_id)
+        img = await build_card(d, template_id, photo)
+        if photo:
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text="✨ Yangi tabrik", callback_data="create")]]
+            )
+        else:
+            kb = result_kb(d, template_id)
         await target.answer_photo(
             BufferedInputFile(img, filename="tabrik.jpg"),
             caption=OCCASIONS[d["occ"]]["closing"] + " ✨",
-            reply_markup=result_kb(d, template_id),
+            reply_markup=kb,
         )
         stats.record_card(user_id, d["occ"], template_id)
     except Exception:
@@ -449,9 +456,9 @@ async def start_handler(message: Message, state: FSMContext, command: CommandObj
                 left = REF_GOAL - count
                 msg = "🎉 Havolangiz orqali yangi do'stingiz qo'shildi! (%d/%d)" % (count, REF_GOAL)
                 if left <= 0:
-                    msg += "\n⭐ Premium dizaynlar sizga ochildi!"
+                    msg += "\n⭐ Rasmli tabrik sizga ochildi!"
                 else:
-                    msg += "\nPremium ochilishiga yana %d ta do'st qoldi." % left
+                    msg += "\nRasmli tabrik ochilishiga yana %d ta do'st qoldi." % left
                 await message.bot.send_message(ref, msg)
             except Exception:
                 pass
@@ -703,6 +710,51 @@ async def name_handler(message: Message, state: FSMContext):
         return
     d = {"occ": data["occ"], "aud": data["aud"], "wish": data["wish"], "name": name, "tpl": data["tpl"]}
     await send_card(message, d, data["tpl"], message.from_user.id)
+
+
+@dp.callback_query(F.data.startswith("f|"))
+async def photo_ask_handler(callback: CallbackQuery, state: FSMContext):
+    """Rasmli tabrik (premium): foydalanuvchidan rasm so'raydi."""
+    await callback.answer()
+    d = unpack(callback.data)
+    if not d or not d["tpl"]:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    if not await is_unlocked(callback.from_user.id):
+        await callback.message.answer("🔒 Rasmli tabrik premium. Uni ochish uchun do'stlaringizni taklif qiling.")
+        await show_invite(callback.message, callback.bot, callback.from_user.id)
+        return
+    await state.clear()
+    await state.update_data(occ=d["occ"], aud=d["aud"], wish=d["wish"], tpl=d["tpl"], name=d["name"])
+    await state.set_state(Form.waiting_photo)
+    await callback.message.answer(
+        "O'z rasmingizni yuboring 📸\n"
+        "Yuzingiz aniq ko'rinadigan, oddiy rasm yaxshi chiqadi. Rasm tabrikda oltin ramkali doira ichida turadi."
+    )
+
+
+@dp.message(Form.waiting_photo, F.photo)
+async def photo_handler(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+    if not all(k in data for k in ("occ", "aud", "wish", "tpl", "name")):
+        await message.answer(LOST, reply_markup=menu_kb())
+        return
+    try:
+        buf = io.BytesIO()
+        await message.bot.download(message.photo[-1], destination=buf)
+        photo = buf.getvalue()
+    except Exception:
+        logging.exception("Rasmni yuklab bo'lmadi")
+        await message.answer("Rasmni olib bo'lmadi. Iltimos, qayta urinib ko'ring.")
+        return
+    d = {"occ": data["occ"], "aud": data["aud"], "wish": data["wish"], "name": data["name"], "tpl": data["tpl"]}
+    await send_card(message, d, data["tpl"], message.from_user.id, photo=photo)
+
+
+@dp.message(Form.waiting_photo)
+async def photo_wrong_handler(message: Message):
+    await message.answer("Iltimos, rasm yuboring 📸 (fayl emas, oddiy rasm ko'rinishida).")
 
 
 @dp.callback_query(F.data.startswith("g|"))
