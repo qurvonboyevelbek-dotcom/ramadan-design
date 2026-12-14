@@ -83,6 +83,26 @@ def record_download(uid):
     fire([["INCR", "stats:downloads"]])
 
 
+async def register_start(uid, ref=None):
+    """Foydalanuvchini yozadi. Yangi bo'lsa va taklif havolasi orqali kelgan bo'lsa,
+    taklif qilganning hisobiga qo'shadi. (yangi_mi, taklif_qilganning_soni) qaytaradi."""
+    res = await _run([["SADD", "stats:users", str(uid)]] + _active_cmds(uid))
+    is_new = bool(res and res[0] == 1)
+    count = None
+    if is_new and ref and ref != uid:
+        r = await _run([["SADD", "stats:ref:" + str(ref), str(uid)], ["SCARD", "stats:ref:" + str(ref)]])
+        if r and r[0] == 1:
+            count = int(r[1] or 0)
+            await _run([["INCR", "stats:refs"]])
+    return is_new, count
+
+
+async def ref_count(uid):
+    """Foydalanuvchi nechta do'st taklif qilgani."""
+    res = await _run([["SCARD", "stats:ref:" + str(uid)]])
+    return int((res or [0])[0] or 0)
+
+
 async def all_users():
     """Botni ishlatgan barcha foydalanuvchilarning Telegram raqamlari."""
     res = await _run([["SMEMBERS", "stats:users"]])
@@ -105,12 +125,13 @@ async def report(occ_names):
         ["SCARD", "stats:active:" + today()],
         ["HGETALL", "stats:occ"],
         ["HGETALL", "stats:tpl"],
-    ] + [["HGET", "stats:daycards", today(i)] for i in range(7)]
+    ] + [["HGET", "stats:daycards", today(i)] for i in range(7)] + [["GET", "stats:refs"]]
     res = await _run(cmds)
     users, cards, downloads, active = (int(x or 0) for x in res[:4])
     occ = _pairs(res[4])
     tpl = _pairs(res[5])
     days = [int(x or 0) for x in res[6:13]]
+    refs = int(res[13] or 0)
 
     lines = [
         "📊 Statistika",
@@ -119,6 +140,7 @@ async def report(occ_names):
         "🟢 Bugun faol: %d" % active,
         "🖼 Yasalgan tabriklar: %d" % cards,
         "📥 Asl sifatda yuklangan: %d" % downloads,
+        "🤝 Taklif orqali kelganlar: %d" % refs,
         "",
         "🗓 Tabriklar (bugun / 7 kun): %d / %d" % (days[0], sum(days)),
     ]
