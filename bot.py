@@ -258,11 +258,11 @@ def has_premium(occ):
 
 
 def make_sheet(occ, tpls):
-    """8 ta dizaynni raqamlab bitta rasmga joylaydi (ism o'rnida "Ismingiz")."""
+    """Dizaynlarni raqamlab bitta rasmga joylaydi (ism o'rnida "Ismingiz")."""
     o = OCCASIONS[occ]
     aud = o["audiences"][GENERAL]
     tw, th, gap = 320, 569, 10
-    cols = 4
+    cols = max(1, min(4, len(tpls)))
     rows = max(1, -(-len(tpls) // cols))
     sheet = Image.new("RGB", (cols * tw + (cols + 1) * gap, rows * th + (rows + 1) * gap), (16, 16, 20))
     fnt = ImageFont.load_default(size=40)
@@ -709,7 +709,19 @@ async def name_handler(message: Message, state: FSMContext):
         await message.answer(LOST, reply_markup=menu_kb())
         return
     d = {"occ": data["occ"], "aud": data["aud"], "wish": data["wish"], "name": name, "tpl": data["tpl"]}
-    await send_card(message, d, data["tpl"], message.from_user.id)
+
+    def cb(act):
+        return pack(act, d["occ"], d["aud"], d["wish"], d["tpl"], d["name"])
+
+    await message.answer(
+        "Tabrikni qanday tayyorlaymiz?",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="📸 Rasm bilan ⭐", callback_data=cb("f"))],
+                [InlineKeyboardButton(text="🖼 Rasmsiz", callback_data=cb("x"))],
+            ]
+        ),
+    )
 
 
 @dp.callback_query(F.data.startswith("f|"))
