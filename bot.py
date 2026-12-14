@@ -23,6 +23,23 @@ import renderer
 import stats
 from occasions import OCCASIONS
 
+# "Kimga" bosqichi yo'q: hamma uchun bitta umumiy matnlar to'plami.
+# (Eski tugmalar ishlashi uchun avvalgi ro'yxat joyida qoladi, yangisi oxiriga qo'shiladi.)
+GENERAL = "general"
+NAME_PROMPT = (
+    "Tabrikda ko'rinadigan ismni yozing. ✍️\n"
+    "Masalan: Onajon, Aziz do'stlar yoki Dilnoza ❤️"
+)
+for _o in OCCASIONS.values():
+    _a = _o["audiences"]
+    if GENERAL not in _a:
+        _a[GENERAL] = {
+            "button": "Hamma uchun",
+            "prompt": NAME_PROMPT,
+            "main": _a["friend"]["main"],
+            "wishes": list(_a["friend"]["wishes"]) + [_a["parents"]["wishes"][1]],
+        }
+
 # Token kodda yozilmaydi, serverning maxfiy sozlamasidan olinadi
 TOKEN = os.getenv("BOT_TOKEN")
 if not TOKEN:
@@ -114,15 +131,6 @@ def occasion_kb():
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def audience_kb(occ):
-    o = list(OCCASIONS).index(occ)
-    rows = [
-        [InlineKeyboardButton(text=a["button"], callback_data="a|%d%d" % (o, i))]
-        for i, a in enumerate(OCCASIONS[occ]["audiences"].values())
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
 def wishes_kb(occ, aud, name=None, tpl=None):
     """Matn tugmalari. Ism bo'lmasa: dizayn tanlashga o'tadi; ism bo'lsa: shu dizaynda yangi matn."""
     count = len(OCCASIONS[occ]["audiences"][aud]["wishes"])
@@ -206,7 +214,7 @@ def page_templates(occ, page):
 def make_sheet(occ, tpls):
     """8 ta dizaynni raqamlab bitta rasmga joylaydi (ism o'rnida "Ismingiz")."""
     o = OCCASIONS[occ]
-    aud = o["audiences"].get("all") or next(iter(o["audiences"].values()))
+    aud = o["audiences"][GENERAL]
     tw, th, gap = 320, 569, 10
     cols = 4
     rows = max(1, -(-len(tpls) // cols))
@@ -455,20 +463,20 @@ async def occasion_handler(callback: CallbackQuery, state: FSMContext):
     except (ValueError, IndexError):
         return
     await state.clear()
-    await callback.message.answer("Tabrik kimga atalgan?", reply_markup=audience_kb(occ))
+    await show_wishes(callback.message, occ, GENERAL)
 
 
 @dp.callback_query(F.data.startswith("a|"))
 async def audience_handler(callback: CallbackQuery, state: FSMContext):
+    """Eski tugmalar uchun (endi "kimga" bosqichi yo'q)."""
     await callback.answer()
     try:
         ids = callback.data.split("|", 1)[1]
         occ = list(OCCASIONS)[int(ids[0])]
-        aud = list(OCCASIONS[occ]["audiences"])[int(ids[1])]
     except (ValueError, IndexError):
         return
     await state.clear()
-    await show_wishes(callback.message, occ, aud)
+    await show_wishes(callback.message, occ, GENERAL)
 
 
 @dp.callback_query(F.data.startswith("p|"))
