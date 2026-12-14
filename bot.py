@@ -13,7 +13,6 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    InputMediaPhoto,
     Message,
 )
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
@@ -179,8 +178,8 @@ async def build_card(d, template_id):
 
 
 PREVIEW_COUNT = 8
-PREVIEW_BYTES = {}   # (bayram, shablon, raqam) -> kichik rasm
-FILE_IDS = {}        # Telegram'ga bir marta yuborilgach, qayta yuklamaslik uchun
+SHEETS = {}      # (bayram, sahifa) -> 8 ta dizayn bitta rasmda
+FILE_IDS = {}    # Telegram'ga bir marta yuborilgach, qayta yuklamaslik uchun
 _LOCKS = {}
 
 
@@ -204,41 +203,47 @@ def page_templates(occ, page):
     return page, pages, tpls[page * PREVIEW_COUNT:(page + 1) * PREVIEW_COUNT]
 
 
-def make_preview(occ, tpl, n):
-    """Bitta namuna: ism o'rnida "Ismingiz", burchakda raqam."""
+def make_sheet(occ, tpls):
+    """8 ta dizaynni raqamlab bitta rasmga joylaydi (ism o'rnida "Ismingiz")."""
     o = OCCASIONS[occ]
     aud = o["audiences"].get("all") or next(iter(o["audiences"].values()))
-    im = renderer.render_image(tpl, "Ismingiz", aud["main"], aud["wishes"][0], o["closing"])
-    im = im.resize((540, 960), Image.LANCZOS)
-    draw = ImageDraw.Draw(im)
-    r = 34
-    draw.ellipse((16, 16, 16 + 2 * r, 16 + 2 * r), fill=(20, 20, 20), outline=(230, 190, 90), width=4)
-    fnt = ImageFont.load_default(size=44)
-    draw.text((16 + r, 16 + r), str(n), fill=(255, 255, 255), font=fnt, anchor="mm")
+    tw, th, gap = 320, 569, 10
+    cols = 4
+    rows = max(1, -(-len(tpls) // cols))
+    sheet = Image.new("RGB", (cols * tw + (cols + 1) * gap, rows * th + (rows + 1) * gap), (16, 16, 20))
+    fnt = ImageFont.load_default(size=40)
+    for n, t in enumerate(tpls, 1):
+        im = renderer.render_image(t, "Ismingiz", aud["main"], aud["wishes"][0], o["closing"])
+        im = im.resize((tw, th), Image.LANCZOS)
+        draw = ImageDraw.Draw(im)
+        r = 28
+        draw.ellipse((10, 10, 10 + 2 * r, 10 + 2 * r), fill=(20, 20, 20), outline=(230, 190, 90), width=3)
+        draw.text((10 + r, 10 + r), str(n), fill=(255, 255, 255), font=fnt, anchor="mm")
+        c, rw = (n - 1) % cols, (n - 1) // cols
+        sheet.paste(im, (gap + c * (tw + gap), gap + rw * (th + gap)))
     buf = io.BytesIO()
-    im.save(buf, "JPEG", quality=80)
+    sheet.save(buf, "JPEG", quality=85)
     return buf.getvalue()
 
 
-async def ensure_previews(occ, chunk):
-    """Hali tayyor bo'lmagan namunalarni yasaydi (bir vaqtda bir marta)."""
-    lock = _LOCKS.setdefault(occ, asyncio.Lock())
+async def ensure_sheet(occ, page, chunk):
+    """Namuna rasm hali tayyor bo'lmasa yasaydi (bir vaqtda bir marta)."""
+    lock = _LOCKS.setdefault((occ, page), asyncio.Lock())
     async with lock:
-        for n, t in enumerate(chunk, 1):
-            key = (occ, t, n)
-            if key not in PREVIEW_BYTES and key not in FILE_IDS:
-                PREVIEW_BYTES[key] = await asyncio.to_thread(make_preview, occ, t, n)
+        key = (occ, page)
+        if key not in SHEETS and key not in FILE_IDS:
+            SHEETS[key] = await asyncio.to_thread(make_sheet, occ, chunk)
 
 
 async def warmup():
-    """Bot yonganda birinchi sahifadagi namunalarni oldindan tayyorlab qo'yadi."""
+    """Bot yonganda har bir bayramning namuna rasmini oldindan tayyorlab qo'yadi."""
     await asyncio.sleep(15)
     for occ in OCCASIONS:
         try:
-            _, _, chunk = page_templates(occ, 0)
-            await ensure_previews(occ, chunk)
+            page, pages, chunk = page_templates(occ, 0)
+            await ensure_sheet(occ, page, chunk)
         except Exception:
-            logging.exception("Namunalarni oldindan tayyorlashda xato")
+            logging.exception("Namunani oldindan tayyorlashda xato")
         await asyncio.sleep(2)
 
 
@@ -255,28 +260,25 @@ def designs_kb(occ, aud, wish, page, pages, chunk):
 
 
 async def show_designs(target, occ, aud, wish, page=0):
-    """8 ta dizaynni albom qilib ko'rsatadi, foydalanuvchi raqam bilan tanlaydi."""
+    """Tayyor namuna rasmni yuboradi, foydalanuvchi raqam bilan dizayn tanlaydi."""
     page, pages, chunk = page_templates(occ, page)
+    key = (occ, page)
     wait = None
-    if any((occ, t, n) not in FILE_IDS and (occ, t, n) not in PREVIEW_BYTES for n, t in enumerate(chunk, 1)):
+    if key not in FILE_IDS and key not in SHEETS:
         wait = await target.answer("Dizaynlar tayyorlanmoqda... ✨")
     try:
-        await ensure_previews(occ, chunk)
-        keys = [(occ, t, n) for n, t in enumerate(chunk, 1)]
-        media = []
-        for key in keys:
-            src = FILE_IDS.get(key) or BufferedInputFile(PREVIEW_BYTES[key], filename="d%d.jpg" % key[2])
-            media.append(InputMediaPhoto(media=src))
-        sent = await target.answer_media_group(media)
-        for key, m in zip(keys, sent):
-            try:
-                FILE_IDS[key] = m.photo[-1].file_id
-                PREVIEW_BYTES.pop(key, None)
-            except Exception:
-                pass
-        await target.answer(
-            "Yoqqan dizayn raqamini tanlang 👇", reply_markup=designs_kb(occ, aud, wish, page, pages, chunk)
+        await ensure_sheet(occ, page, chunk)
+        photo = FILE_IDS.get(key) or BufferedInputFile(SHEETS[key], filename="dizaynlar.jpg")
+        sent = await target.answer_photo(
+            photo,
+            caption="Yoqqan dizayn raqamini tanlang 👇",
+            reply_markup=designs_kb(occ, aud, wish, page, pages, chunk),
         )
+        try:
+            FILE_IDS[key] = sent.photo[-1].file_id
+            SHEETS.pop(key, None)
+        except Exception:
+            pass
     except Exception:
         logging.exception("Dizaynlarni ko'rsatishda xato")
         await target.answer("Kechirasiz, dizaynlarni ko'rsatib bo'lmadi. Qayta urinib ko'ring.")
