@@ -3,9 +3,10 @@ import io
 import logging
 import os
 import random
+from urllib.parse import quote
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -40,6 +41,28 @@ for _o in OCCASIONS.values():
             "wishes": list(_a["friend"]["wishes"]) + [_a["parents"]["wishes"][1]],
         }
 
+# ---------- Premium dizaynlar ----------
+# "<bayram>_premium" papkasiga (masalan ramadan_premium) rasm yuklansa, u premium dizayn bo'ladi.
+# Premium dizaynlar REF_GOAL ta do'st taklif qilgan foydalanuvchiga ochiladi.
+REF_GOAL = 3
+
+
+def scan_premium():
+    for occ in OCCASIONS:
+        folder = os.path.join(renderer.BASE, occ + "_premium")
+        if not os.path.isdir(folder):
+            continue
+        n = 0
+        for fn in sorted(os.listdir(folder)):
+            if fn.lower().endswith((".jpg", ".jpeg", ".png")):
+                n += 1
+                renderer.TEMPLATES["%s_prem_%d" % (occ, n)] = {
+                    "occasion": occ + "_premium",
+                    "auto": True,
+                    "path": os.path.join(folder, fn),
+                }
+
+
 # Token kodda yozilmaydi, serverning maxfiy sozlamasidan olinadi
 TOKEN = os.getenv("BOT_TOKEN")
 if not TOKEN:
@@ -69,6 +92,9 @@ CODES = {o["code"]: key for key, o in OCCASIONS.items()}
 
 def tpl_code(tid):
     """Shablon nomini tugmaga sig'adigan qisqa kodga aylantiradi."""
+    if "_prem_" in tid:
+        occ, num = tid.split("_prem_", 1)
+        return "Q" + OCCASIONS[occ]["code"] + num
     if "_more_" in tid:
         occ, num = tid.split("_more_", 1)
         return OCCASIONS[occ]["code"] + num
@@ -76,6 +102,8 @@ def tpl_code(tid):
 
 
 def tpl_decode(code):
+    if len(code) > 2 and code[0] == "Q" and code[2:].isdigit() and code[1] in CODES:
+        return CODES[code[1]] + "_prem_" + code[2:]
     if len(code) > 1 and code[1:].isdigit() and code[0] in CODES:
         return CODES[code[0]] + "_more_" + code[1:]
     return code
@@ -119,7 +147,10 @@ def clean_name(name):
 
 def menu_kb():
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🌙 Tabrik yaratish", callback_data="create")]]
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🌙 Tabrik yaratish", callback_data="create")],
+            [InlineKeyboardButton(text="🎁 Premium dizaynlarni ochish", callback_data="inv")],
+        ]
     )
 
 
@@ -127,6 +158,15 @@ def occasion_kb():
     rows = [
         [InlineKeyboardButton(text=o["button"], callback_data="o|%d" % i)]
         for i, o in enumerate(OCCASIONS.values())
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def audience_kb(occ):
+    o = list(OCCASIONS).index(occ)
+    rows = [
+        [InlineKeyboardButton(text=a["button"], callback_data="a|%d%d" % (o, i))]
+        for i, a in enumerate(OCCASIONS[occ]["audiences"].values())
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -158,6 +198,7 @@ def result_kb(d, tpl):
             ],
             [InlineKeyboardButton(text="📥 Asl sifatda yuklash", callback_data=cb("d"))],
             [InlineKeyboardButton(text="✨ Yangi tabrik", callback_data="create")],
+            [InlineKeyboardButton(text="🎁 Premium dizaynlarni ochish", callback_data="inv")],
         ]
     )
 
@@ -204,11 +245,15 @@ def ids_of(occ, aud, wish):
     return "%d%d%d" % (list(OCCASIONS).index(occ), list(OCCASIONS[occ]["audiences"]).index(aud), wish)
 
 
-def page_templates(occ, page):
-    tpls = renderer.templates_for(occ)
+def page_templates(occ, page, prem=False):
+    tpls = renderer.templates_for(occ + "_premium" if prem else occ)
     pages = max(1, -(-len(tpls) // PREVIEW_COUNT))
     page %= pages
     return page, pages, tpls[page * PREVIEW_COUNT:(page + 1) * PREVIEW_COUNT]
+
+
+def has_premium(occ):
+    return bool(renderer.templates_for(occ + "_premium"))
 
 
 def make_sheet(occ, tpls):
@@ -234,11 +279,10 @@ def make_sheet(occ, tpls):
     return buf.getvalue()
 
 
-async def ensure_sheet(occ, page, chunk):
+async def ensure_sheet(key, occ, chunk):
     """Namuna rasm hali tayyor bo'lmasa yasaydi (bir vaqtda bir marta)."""
-    lock = _LOCKS.setdefault((occ, page), asyncio.Lock())
+    lock = _LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
-        key = (occ, page)
         if key not in SHEETS and key not in FILE_IDS:
             SHEETS[key] = await asyncio.to_thread(make_sheet, occ, chunk)
 
@@ -249,38 +293,46 @@ async def warmup():
     for occ in OCCASIONS:
         try:
             page, pages, chunk = page_templates(occ, 0)
-            await ensure_sheet(occ, page, chunk)
+            await ensure_sheet((occ, page, False), occ, chunk)
         except Exception:
             logging.exception("Namunani oldindan tayyorlashda xato")
         await asyncio.sleep(2)
 
 
-def designs_kb(occ, aud, wish, page, pages, chunk):
+def designs_kb(occ, aud, wish, page, pages, chunk, prem=False):
     ids = ids_of(occ, aud, wish)
     nums = [
         InlineKeyboardButton(text=str(i + 1), callback_data="c|%s|%s" % (ids, tpl_code(t)))
         for i, t in enumerate(chunk)
     ]
     rows = [nums[i:i + 4] for i in range(0, len(nums), 4)]
+    nxt = "t" if prem else "s"
     if pages > 1:
-        rows.append([InlineKeyboardButton(text="🔄 Boshqa dizaynlar", callback_data="s|%s|%d" % (ids, page + 1))])
+        rows.append([InlineKeyboardButton(text="🔄 Boshqa dizaynlar", callback_data="%s|%s|%d" % (nxt, ids, page + 1))])
+    if prem:
+        rows.append([InlineKeyboardButton(text="⬅️ Oddiy dizaynlar", callback_data="s|%s|0" % ids)])
+    elif has_premium(occ):
+        rows.append([InlineKeyboardButton(text="⭐ Premium dizaynlar", callback_data="t|%s|0" % ids)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def show_designs(target, occ, aud, wish, page=0):
+async def show_designs(target, occ, aud, wish, page=0, prem=False):
     """Tayyor namuna rasmni yuboradi, foydalanuvchi raqam bilan dizayn tanlaydi."""
-    page, pages, chunk = page_templates(occ, page)
-    key = (occ, page)
+    page, pages, chunk = page_templates(occ, page, prem)
+    if not chunk:
+        await target.answer("Premium dizaynlar tez orada qo'shiladi. ✨")
+        return
+    key = (occ, page, prem)
     wait = None
     if key not in FILE_IDS and key not in SHEETS:
         wait = await target.answer("Dizaynlar tayyorlanmoqda... ✨")
     try:
-        await ensure_sheet(occ, page, chunk)
+        await ensure_sheet(key, occ, chunk)
         photo = FILE_IDS.get(key) or BufferedInputFile(SHEETS[key], filename="dizaynlar.jpg")
         sent = await target.answer_photo(
             photo,
-            caption="Yoqqan dizayn raqamini tanlang 👇",
-            reply_markup=designs_kb(occ, aud, wish, page, pages, chunk),
+            caption=("⭐ Premium dizaynlar. " if prem else "") + "Yoqqan dizayn raqamini tanlang 👇",
+            reply_markup=designs_kb(occ, aud, wish, page, pages, chunk, prem),
         )
         try:
             FILE_IDS[key] = sent.photo[-1].file_id
@@ -296,6 +348,53 @@ async def show_designs(target, occ, aud, wish, page=0):
                 await wait.delete()
             except Exception:
                 pass
+
+
+# ---------- Taklif (referal) ----------
+_BOT_USERNAME = []
+
+
+async def invite_link(bot, uid):
+    if not _BOT_USERNAME:
+        _BOT_USERNAME.append((await bot.get_me()).username)
+    return "https://t.me/%s?start=ref_%d" % (_BOT_USERNAME[0], uid)
+
+
+async def is_unlocked(uid):
+    """Premium dizaynlar ochiqmi (REF_GOAL ta do'st taklif qilinganmi)."""
+    if not stats.ENABLED:
+        return True
+    try:
+        return await stats.ref_count(uid) >= REF_GOAL
+    except Exception:
+        logging.exception("Taklif soni o'qilmadi")
+        return False
+
+
+async def show_invite(target, bot, uid):
+    link = await invite_link(bot, uid)
+    try:
+        count = await stats.ref_count(uid) if stats.ENABLED else 0
+    except Exception:
+        count = 0
+    if count >= REF_GOAL:
+        status = "✅ Premium dizaynlar sizga ochiq! Taklif qilganlar: %d" % count
+    else:
+        status = "Taklif qilganlar: %d/%d" % (count, REF_GOAL)
+    text = (
+        "🎁 %d ta do'stingizni taklif qiling, ⭐ premium dizaynlar ochiladi!\n\n"
+        "%s\n\n"
+        "Sizning havolangiz:\n%s\n\n"
+        "Do'stingiz shu havola orqali botga birinchi marta kirsa, hisobingizga qo'shiladi."
+    ) % (REF_GOAL, status, link)
+    share_text = "Ismli chiroyli bayram tabriklarini bir zumda yasaydigan bot! 🌙"
+    share = "https://t.me/share/url?url=%s&text=%s" % (quote(link, safe=""), quote(share_text, safe=""))
+    await target.answer(
+        text,
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="📤 Do'stlarga yuborish", url=share)]]
+        ),
+    )
 
 
 async def send_card(target, d, template_id, user_id):
@@ -330,10 +429,45 @@ async def show_wishes(target, occ, aud, name=None, tpl=None):
 # ---------- Buyruqlar va tugmalar ----------
 
 @dp.message(CommandStart())
-async def start_handler(message: Message, state: FSMContext):
+async def start_handler(message: Message, state: FSMContext, command: CommandObject):
     await state.clear()
     await message.answer(WELCOME, reply_markup=menu_kb())
-    stats.record_user(message.from_user.id)
+    uid = message.from_user.id
+    ref = None
+    arg = (command.args or "").strip()
+    if arg.startswith("ref_") and arg[4:].isdigit():
+        ref = int(arg[4:])
+    if ref and stats.ENABLED:
+        try:
+            is_new, count = await stats.register_start(uid, ref)
+        except Exception:
+            logging.exception("Taklif yozilmadi")
+            stats.record_user(uid)
+            return
+        if count:
+            try:
+                left = REF_GOAL - count
+                msg = "🎉 Havolangiz orqali yangi do'stingiz qo'shildi! (%d/%d)" % (count, REF_GOAL)
+                if left <= 0:
+                    msg += "\n⭐ Premium dizaynlar sizga ochildi!"
+                else:
+                    msg += "\nPremium ochilishiga yana %d ta do'st qoldi." % left
+                await message.bot.send_message(ref, msg)
+            except Exception:
+                pass
+    else:
+        stats.record_user(uid)
+
+
+@dp.callback_query(F.data == "inv")
+async def invite_handler(callback: CallbackQuery):
+    await callback.answer()
+    await show_invite(callback.message, callback.bot, callback.from_user.id)
+
+
+@dp.message(Command("taklif"))
+async def invite_cmd_handler(message: Message):
+    await show_invite(message, message.bot, message.from_user.id)
 
 
 @dp.message(Command("myid"))
@@ -468,15 +602,15 @@ async def occasion_handler(callback: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("a|"))
 async def audience_handler(callback: CallbackQuery, state: FSMContext):
-    """Eski tugmalar uchun (endi "kimga" bosqichi yo'q)."""
     await callback.answer()
     try:
         ids = callback.data.split("|", 1)[1]
         occ = list(OCCASIONS)[int(ids[0])]
+        aud = list(OCCASIONS[occ]["audiences"])[int(ids[1])]
     except (ValueError, IndexError):
         return
     await state.clear()
-    await show_wishes(callback.message, occ, GENERAL)
+    await show_wishes(callback.message, occ, aud)
 
 
 @dp.callback_query(F.data.startswith("p|"))
@@ -513,6 +647,23 @@ async def page_handler(callback: CallbackQuery):
     await show_designs(callback.message, occ, aud, wish, page)
 
 
+@dp.callback_query(F.data.startswith("t|"))
+async def premium_page_handler(callback: CallbackQuery):
+    await callback.answer()
+    try:
+        _, ids, page = callback.data.split("|", 2)
+        occ, aud, wish = parse_ids(ids)
+        page = int(page)
+    except (ValueError, IndexError, KeyError):
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    if not await is_unlocked(callback.from_user.id):
+        await callback.message.answer("🔒 Premium dizaynlar hali yopiq.")
+        await show_invite(callback.message, callback.bot, callback.from_user.id)
+        return
+    await show_designs(callback.message, occ, aud, wish, page, prem=True)
+
+
 @dp.callback_query(F.data.startswith("c|"))
 async def design_pick_handler(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
@@ -525,6 +676,10 @@ async def design_pick_handler(callback: CallbackQuery, state: FSMContext):
             raise KeyError(tpl)
     except (ValueError, IndexError, KeyError):
         await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    if "_prem_" in tpl and not await is_unlocked(callback.from_user.id):
+        await callback.message.answer("🔒 Bu premium dizayn hali yopiq.")
+        await show_invite(callback.message, callback.bot, callback.from_user.id)
         return
     await state.clear()
     await state.update_data(occ=occ, aud=aud, wish=wish, tpl=tpl)
@@ -624,6 +779,7 @@ async def run_web_server():
 
 
 async def main():
+    scan_premium()
     await run_web_server()
     bot = Bot(token=TOKEN)
     task = asyncio.create_task(warmup())
