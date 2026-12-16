@@ -33,14 +33,25 @@ NAME_PROMPT = (
     "Tabrikda ko'rinadigan ismni yozing. ✍️\n"
     "Masalan: Onajon, Aziz do'stlar yoki Dilnoza ❤️"
 )
-for _o in OCCASIONS.values():
+
+# Qo'shimcha tayyor tabrik matnlari (bayram nomi -> matnlar ro'yxati)
+EXTRA_WISHES = {
+    "newyear": [
+        "🎄 Yangi yil muborak bo‘lsin! Yangi yil baxt, omad, sog‘lik va quvonchga boy bo‘lsin! ❤️",
+        "✨ Kirib kelayotgan yil har bir xonadonga tinchlik, fayz-u baraka va baxt olib kelsin!",
+        "🎉 Yangi yilda barcha orzu-niyatlarimiz amalga oshsin, yuzimizdan tabassum arimasin!",
+        "❤️ Yangi yil yangi baxtlar, yangi imkoniyatlar va unutilmas lahzalar olib kelsin. Bayram muborak! 🎄",
+    ],
+}
+
+for _key, _o in OCCASIONS.items():
     _a = _o["audiences"]
     if GENERAL not in _a:
         _a[GENERAL] = {
             "button": "Hamma uchun",
             "prompt": NAME_PROMPT,
             "main": _a["friend"]["main"],
-            "wishes": list(_a["friend"]["wishes"]) + [_a["parents"]["wishes"][1]],
+            "wishes": list(_a["friend"]["wishes"]) + [_a["parents"]["wishes"][1]] + EXTRA_WISHES.get(_key, []),
         }
 
 # ---------- Premium dizaynlar ----------
@@ -186,7 +197,7 @@ def wishes_kb(occ, aud, name=None, tpl=None):
         else:
             data = "p|%d%d%d" % (o, a, i)
         row.append(InlineKeyboardButton(text=str(i + 1), callback_data=data))
-    return InlineKeyboardMarkup(inline_keyboard=[row])
+    return InlineKeyboardMarkup(inline_keyboard=[row[i:i + 4] for i in range(0, len(row), 4)])
 
 
 def result_kb(d, tpl):
@@ -742,3 +753,146 @@ async def photo_ask_handler(callback: CallbackQuery, state: FSMContext):
     if not d or not d["tpl"]:
         await callback.message.answer(LOST, reply_markup=menu_kb())
         return
+    if not await is_unlocked(callback.from_user.id):
+        await callback.message.answer("🔒 Rasmli tabrik premium. Uni ochish uchun do'stlaringizni taklif qiling.")
+        await show_invite(callback.message, callback.bot, callback.from_user.id)
+        return
+    await state.clear()
+    await state.update_data(occ=d["occ"], aud=d["aud"], wish=d["wish"], tpl=d["tpl"], name=d["name"])
+    await state.set_state(Form.waiting_photo)
+    await callback.message.answer(
+        "O'z rasmingizni yuboring 📸\n"
+        "Yuzingiz aniq ko'rinadigan, oddiy rasm yaxshi chiqadi. Rasm tabrikda oltin ramkali doira ichida turadi."
+    )
+
+
+@dp.message(Form.waiting_photo, F.photo)
+async def photo_handler(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+    if not all(k in data for k in ("occ", "aud", "wish", "tpl", "name")):
+        await message.answer(LOST, reply_markup=menu_kb())
+        return
+    try:
+        buf = io.BytesIO()
+        await message.bot.download(message.photo[-1], destination=buf)
+        photo = buf.getvalue()
+    except Exception:
+        logging.exception("Rasmni yuklab bo'lmadi")
+        await message.answer("Rasmni olib bo'lmadi. Iltimos, qayta urinib ko'ring.")
+        return
+    d = {"occ": data["occ"], "aud": data["aud"], "wish": data["wish"], "name": data["name"], "tpl": data["tpl"]}
+    await send_card(message, d, data["tpl"], message.from_user.id, photo=photo)
+
+
+@dp.message(Form.waiting_photo)
+async def photo_wrong_handler(message: Message):
+    await message.answer("Iltimos, rasm yuboring 📸 (fayl emas, oddiy rasm ko'rinishida).")
+
+
+@dp.callback_query(F.data.startswith("g|"))
+async def again_handler(callback: CallbackQuery):
+    """Shu ism va matn bilan boshqa tasodifiy dizayn."""
+    await callback.answer()
+    d = unpack(callback.data)
+    if not d:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    options = [t for t in renderer.templates_for(d["occ"]) if t != d["tpl"]]
+    await send_card(callback.message, d, random.choice(options), callback.from_user.id)
+
+
+@dp.callback_query(F.data.startswith("w|"))
+async def rewish_handler(callback: CallbackQuery):
+    """Shu ism va dizaynda boshqa matn tanlash."""
+    await callback.answer()
+    d = unpack(callback.data)
+    if not d:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await show_wishes(callback.message, d["occ"], d["aud"], d["name"], d["tpl"])
+
+
+@dp.callback_query(F.data.startswith("x|"))
+async def newwish_handler(callback: CallbackQuery):
+    await callback.answer()
+    d = unpack(callback.data)
+    if not d or not d["tpl"]:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    await send_card(callback.message, d, d["tpl"], callback.from_user.id)
+
+
+@dp.callback_query(F.data.startswith("d|"))
+async def download_handler(callback: CallbackQuery):
+    await callback.answer("Fayl tayyorlanmoqda...")
+    d = unpack(callback.data)
+    if not d or not d["tpl"]:
+        await callback.message.answer(LOST, reply_markup=menu_kb())
+        return
+    try:
+        img = await build_card(d, d["tpl"])
+        await callback.message.answer_document(
+            BufferedInputFile(img, filename="tabrik.jpg"),
+            caption="Asl sifatdagi rasm. Uni saqlab, do'stlaringizga yuborishingiz mumkin. ✨",
+        )
+        stats.record_download(callback.from_user.id)
+    except Exception:
+        logging.exception("Faylni yuborishda xato")
+        await callback.message.answer("Kechirasiz, faylni yuborib bo'lmadi. Qayta urinib ko'ring.")
+
+
+@dp.callback_query(F.data.startswith("u|"))
+async def photo_download_handler(callback: CallbackQuery):
+    """Rasmli tabrikni asl sifatda fayl qilib yuboradi."""
+    img = PHOTO_CARDS.get(callback.data[2:])
+    if not img:
+        await callback.answer()
+        await callback.message.answer("Bu tabrik eskirgan. Iltimos, rasmli tabrikni qaytadan yarating.")
+        return
+    await callback.answer("Fayl tayyorlanmoqda...")
+    try:
+        await callback.message.answer_document(
+            BufferedInputFile(img, filename="tabrik.jpg"),
+            caption="Asl sifatdagi rasm. Uni saqlab, do'stlaringizga yuborishingiz mumkin. ✨",
+        )
+        stats.record_download(callback.from_user.id)
+    except Exception:
+        logging.exception("Faylni yuborishda xato")
+        await callback.message.answer("Kechirasiz, faylni yuborib bo'lmadi. Qayta urinib ko'ring.")
+
+
+@dp.message()
+async def other_handler(message: Message):
+    await message.answer("Tabrik yaratish uchun tugmani bosing 👇", reply_markup=menu_kb())
+
+
+# ---------- Server (bot uxlab qolmasligi uchun) ----------
+
+async def health(request):
+    return web.Response(text="RAMADAN DESIGN ishlayapti")
+
+
+async def run_web_server():
+    app = web.Application()
+    app.router.add_get("/", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
+
+async def main():
+    scan_premium()
+    await run_web_server()
+    bot = Bot(token=TOKEN)
+    task = asyncio.create_task(warmup())
+    BG_TASKS.add(task)
+    task.add_done_callback(BG_TASKS.discard)
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(main())
